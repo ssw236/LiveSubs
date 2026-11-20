@@ -17,9 +17,10 @@ fullscreen games while it runs.
 - **Voice detection.** Game sounds and music aren't mistaken for speech, and lines end at real pauses.
 - **Speaker colours.** Different voices get their own colour and number.
 - **Per-app audio.** Listen to everything, everything except some apps (e.g. Spotify), or only chosen apps.
-- **Screenshot translation.** Translate text on screen (menus, chat, signs) with a hotkey.
+- **Screenshot translation.** Press a hotkey and the screenshot comes back with English painted over the
+  foreign text, right where it was (like Google Lens). Works on menus, chat, signs and video subtitles.
 - **History.** A searchable, timestamped log of every translated line, saved as plain text.
-- **Game mode.** Lower CPU/GPU use and priority so games stay smooth.
+- **Game mode.** Speech recognition moves onto the graphics card, so the CPU is left to the game (see below).
 - **Topic and custom words.** Tell it what you're watching and which names or terms to expect.
 
 Supported speech: Mandarin, Cantonese, Korean, Japanese and English with SenseVoice + Qwen3-ASR (Qwen3-ASR
@@ -30,14 +31,14 @@ also handles many other languages), or any language Whisper supports.
 - Windows 10 (version 2004 or newer) or Windows 11
 - An NVIDIA GPU with 12 GB+ of video memory is recommended for the default translator
   (pick Qwen3 8B in the app if you have less; other GPUs may work through Vulkan)
-- About 18 GB of free disk space for the AI models
+- About 19 GB of free disk space for the AI models
 - Python 3.12 (the installer looks for it and points you to the download if it's missing)
 
 ## Install
 
 1. Download this repository (green **Code** button → **Download ZIP**) and unzip it, or `git clone` it.
 2. Double-click **Install LiveSubs.bat**. It installs the Python packages, downloads the models and creates
-   Desktop and Start menu shortcuts. The first run downloads about 18 GB; if it's interrupted, run it again
+   Desktop and Start menu shortcuts. The first run downloads about 19 GB; if it's interrupted, run it again
    and it continues where it stopped.
 3. Open **LiveSubs** from the Desktop shortcut.
 
@@ -54,6 +55,18 @@ window to appear on top of the game.
 | `Ctrl+Alt+H` | Hide / show the captions |
 
 Drag the caption box to move it, scroll on it to resize the text, and right-click it for options.
+The **Background** slider fades only the box behind the text; set it to 0 for text with no box.
+
+## Translating text on screen
+
+Press `Ctrl+Alt+Y` for the whole screen, or `Ctrl+Alt+T` and drag a box around some text. The screenshot
+appears where it was taken, with English painted over every line that wasn't English already. Lines that
+belong to one sentence (a wrapped paragraph or a two-line subtitle) are translated together.
+
+- **Close it:** click it, press `Esc`, or press the same hotkey again (this also cancels one that's still
+  being read).
+- **Copy the English:** right-click it.
+- Every translated screenshot is saved in the history.
 
 ## Tips for better accuracy
 
@@ -62,6 +75,20 @@ Drag the caption box to move it, scroll on it to resize the text, and right-clic
   These steer both the speech recognition and the translation.
 - **Spoken language:** set it if you know the language, instead of auto-detect.
 - **Listen to:** choose *Only these apps…* to ignore music and other programs.
+
+## Playing games
+
+- Keep **Game mode** on (it's on by default). Games like Valorant are held back by the CPU, not the
+  graphics card, so Game mode does the heavy work on the GPU: Qwen3-ASR runs there by itself (through
+  llama.cpp, using about 1.5 GB of video memory), and each line is transcribed once, when the speaker
+  pauses, instead of live. The CPU only checks whether someone is talking and whose voice it is. All of
+  LiveSubs' GPU work runs at lower priority than the game's, and the captions are fully hidden whenever
+  nobody is talking.
+- Use **Windowed Fullscreen** (borderless) in the game.
+- Cap the game's frame rate a little below what your PC can reach (in Valorant: *Limit FPS Always*).
+  The headroom keeps frame times steady while LiveSubs translates.
+- The screenshot hotkeys swap AI models in video memory, which takes a few seconds of heavy GPU work,
+  so avoid them mid-fight.
 
 ## Files it creates
 
@@ -79,8 +106,8 @@ These stay on your PC and are excluded from git by `.gitignore`:
 ```
 speakers / chosen apps (WASAPI loopback)
   → Silero VAD: is someone talking?
-  → SenseVoice: instant first version of the line
-  → Qwen3-ASR: second, more careful listen
+  → SenseVoice: instant first version of the line      (not used in Game mode)
+  → Qwen3-ASR via llama.cpp (GPU): careful listen      (CPU version if there's no GPU)
   → Qwen3 14B via llama.cpp (GPU): natural English
   → caption box + history
 ```
@@ -92,8 +119,9 @@ Screenshot translation uses Qwen3-VL 8B. Speaker colours use a 3D-Speaker voice-
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): runs SenseVoice, Qwen3-ASR, Silero VAD and speaker models
 - [SenseVoice](https://github.com/FunAudioLLM/SenseVoice), Qwen3-ASR, [Silero VAD](https://github.com/snakers4/silero-vad),
   [3D-Speaker](https://github.com/modelscope/3D-Speaker)
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) with [Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF) and
-  [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) with [Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF),
+  [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF) and
+  [Qwen3-ASR](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch),
   [pycaw](https://github.com/AndreMiras/pycaw)
 
