@@ -1,6 +1,6 @@
 # LiveSubs
 
-Real-time subtitles and English translation for anything your PC plays: games, streams, videos, voice chat.
+Real-time subtitles and translation for anything your PC plays: games, streams, videos, voice chat.
 Everything runs locally on your own PC. Nothing you hear is sent to an online service.
 
 It's built for mixed-language speech (Mandarin with English, for example), noisy game audio, and playing
@@ -8,8 +8,11 @@ fullscreen games while it runs.
 
 ## Features
 
-- **Live captions over any app.** The original speech and its English translation appear in a small box that
+- **Live captions over any app.** The original speech and its translation appear in a small box that
   stays on top of games and videos without stealing focus.
+- **Captions in your language.** English by default, or Chinese (Simplified or Traditional), Korean,
+  Japanese, Spanish and more. *Both ways* translates in both directions at once, e.g. English speech into
+  Chinese and Chinese speech into English.
 - **Two-pass speech recognition.** SenseVoice gives an instant first version of each line, then Qwen3-ASR
   listens again and corrects it. This is especially good for mixed Mandarin/English and background noise.
 - **Natural translation.** Qwen3 14B, running on your GPU, translates for meaning: slang, tone and swearing
@@ -17,8 +20,9 @@ fullscreen games while it runs.
 - **Voice detection.** Game sounds and music aren't mistaken for speech, and lines end at real pauses.
 - **Speaker colours.** Different voices get their own colour and number.
 - **Per-app audio.** Listen to everything, everything except some apps (e.g. Spotify), or only chosen apps.
-- **Screenshot translation.** Press a hotkey and the screenshot comes back with English painted over the
-  foreign text, right where it was (like Google Lens). Works on menus, chat, signs and video subtitles.
+- **Screenshot translation.** Press a hotkey and the screenshot comes back with the translation painted over
+  the foreign text, right where it was (like Google Lens), usually in a second or two. Works on menus,
+  chat, signs and video subtitles.
 - **History.** A searchable, timestamped log of every translated line, saved as plain text.
 - **Game mode.** Speech recognition moves onto the graphics card, so the CPU is left to the game (see below).
 - **Topic and custom words.** Tell it what you're watching and which names or terms to expect.
@@ -29,17 +33,24 @@ also handles many other languages), or any language Whisper supports.
 ## Requirements
 
 - Windows 10 (version 2004 or newer) or Windows 11
-- An NVIDIA GPU with 12 GB+ of video memory is recommended for the default translator
-  (pick Qwen3 8B in the app if you have less; other GPUs may work through Vulkan)
-- About 19 GB of free disk space for the AI models
-- Python 3.12 (the installer looks for it and points you to the download if it's missing)
+- A graphics card with 12 GB+ of video memory for the best translator (Qwen3 14B), or 8 GB+ for the smaller,
+  faster one (Qwen3 8B). NVIDIA cards use CUDA; others may work through Vulkan.
+- About 11 GB of free disk space for the AI models (7 GB with the smaller translator)
+- Python 3.12. If it's missing, the installer downloads it from python.org and installs it for you
+  (for your Windows user only, so no admin rights are needed)
 
 ## Install
 
 1. Download this repository (green **Code** button → **Download ZIP**) and unzip it, or `git clone` it.
-2. Double-click **Install LiveSubs.bat**. It installs the Python packages, downloads the models and creates
-   Desktop and Start menu shortcuts. The first run downloads about 19 GB; if it's interrupted, run it again
-   and it continues where it stopped.
+2. Double-click **Install LiveSubs.bat**. It asks which translator you want (best quality or smaller and
+   faster), installs Python 3.12 if you don't have it, then the Python packages, downloads the models and
+   creates Desktop and Start menu shortcuts. The first run downloads about 11 GB (7 GB with the smaller
+   translator); if it's interrupted, run it again and it continues where it stopped.
+
+   It only downloads what the default setup uses. A few extras download by themselves the first time
+   they're needed: Qwen3-VL (screenshots, if the text reader can't run), the CPU version of Qwen3-ASR (if
+   your graphics card can't run it), and the other translator if you switch to it. The installer also
+   offers an optional GPU speed-up for the Whisper speech engines (1.7 GB).
 3. Open **LiveSubs** from the Desktop shortcut.
 
 In games, use **Windowed Fullscreen** (borderless) display mode. Exclusive fullscreen doesn't allow any
@@ -60,13 +71,26 @@ The **Background** slider fades only the box behind the text; set it to 0 for te
 ## Translating text on screen
 
 Press `Ctrl+Alt+Y` for the whole screen, or `Ctrl+Alt+T` and drag a box around some text. The screenshot
-appears where it was taken, with English painted over every line that wasn't English already. Lines that
+appears where it was taken, with the translation painted over every line that needed one. Lines that
 belong to one sentence (a wrapped paragraph or a two-line subtitle) are translated together.
+
+It's quick because nothing is loaded for it: a small text reader (PaddleOCR) finds the text on the CPU in
+about half a second, and the translator that's already running for captions translates it. If the text
+reader isn't available, Qwen3-VL reads the screenshot instead, which takes longer.
 
 - **Close it:** click it, press `Esc`, or press the same hotkey again (this also cancels one that's still
   being read).
-- **Copy the English:** right-click it.
+- **Copy the translation:** right-click it.
 - Every translated screenshot is saved in the history.
+
+## Captions in other languages
+
+Pick the language under **Captions in**. Speech in any other language is translated into it; speech that's
+already in it is shown as it is (tick *Hide lines that don't need translating* to leave those out).
+
+Tick **Both ways** to translate in both directions: with captions in Chinese, English speech gets Chinese
+captions and Chinese speech gets English captions. That suits a mixed lobby or watching with someone who
+reads the other language. Screenshot translation uses the same caption language.
 
 ## Tips for better accuracy
 
@@ -87,8 +111,7 @@ belong to one sentence (a wrapped paragraph or a two-line subtitle) are translat
 - Use **Windowed Fullscreen** (borderless) in the game.
 - Cap the game's frame rate a little below what your PC can reach (in Valorant: *Limit FPS Always*).
   The headroom keeps frame times steady while LiveSubs translates.
-- The screenshot hotkeys swap AI models in video memory, which takes a few seconds of heavy GPU work,
-  so avoid them mid-fight.
+- Screenshot translation takes a second or two of CPU and GPU work, so it's best between fights.
 
 ## Files it creates
 
@@ -99,7 +122,7 @@ These stay on your PC and are excluded from git by `.gitignore`:
 | `models/` | Downloaded AI models and the llama.cpp engine |
 | `history/` | Your chat logs (`.txt` to read, `.jsonl` for the app) |
 | `settings.json` | Your settings |
-| `livesubs.log`, `ai-engine.log` | Logs for troubleshooting |
+| `livesubs.log`, `ai-engine.log`, `text-reader.log` | Logs for troubleshooting |
 
 ## How it works
 
@@ -108,11 +131,12 @@ speakers / chosen apps (WASAPI loopback)
   → Silero VAD: is someone talking?
   → SenseVoice: instant first version of the line      (not used in Game mode)
   → Qwen3-ASR via llama.cpp (GPU): careful listen      (CPU version if there's no GPU)
-  → Qwen3 14B via llama.cpp (GPU): natural English
+  → Qwen3 14B via llama.cpp (GPU): natural translation (English or your caption language)
   → caption box + history
 ```
 
-Screenshot translation uses Qwen3-VL 8B. Speaker colours use a 3D-Speaker voice-fingerprint model.
+Screenshot translation reads text with PaddleOCR (through RapidOCR) and translates it with the caption
+translator; Qwen3-VL 8B is the fallback reader. Speaker colours use a 3D-Speaker voice-fingerprint model.
 
 ## Built with
 
@@ -122,6 +146,7 @@ Screenshot translation uses Qwen3-VL 8B. Speaker colours use a 3D-Speaker voice-
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) with [Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF),
   [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF) and
   [Qwen3-ASR](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF)
+- [RapidOCR](https://github.com/RapidAI/RapidOCR) with [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) models
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch),
   [pycaw](https://github.com/AndreMiras/pycaw)
 
