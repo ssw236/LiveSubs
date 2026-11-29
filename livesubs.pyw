@@ -240,6 +240,9 @@ TRANSLATE_PROMPT = (
     "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
     "- Drop filler and honorific noise that sounds unnatural in English (e.g. 啊/嘛/吧, 요/죠, ね/よ) "
     "but keep the feeling it adds.\n"
+    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines and "
+    "say it the way English would. Katakana words are often English loanwords (ゲーム = game) or names: "
+    "use the English word or the name.\n"
     "- The line comes from automatic speech recognition and may have wrong characters, "
     "homophones or missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence (for example Mandarin with English words). "
@@ -272,6 +275,7 @@ TRANSLATE_PROMPT_ANY = (
     "- Turn slang, internet slang and idioms into the natural {short} equivalent. Never translate "
     "an idiom or slang term literally.\n"
     "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
+    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong words, homophones or "
     "missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence. Blend everything into ONE natural {short} line. "
@@ -500,7 +504,7 @@ def text_language(text, hint="en"):
     if re.search(r"[\u3040-\u30ff]", text):
         return "ja"
     if re.search(r"[\u3400-\u9fff\uf900-\ufaff]", text):
-        return "yue" if hint == "yue" else "zh"
+        return hint if hint in ("yue", "ja") else "zh"  # Japanese can be all kanji (大丈夫, 了解)
     for pattern, code in ((r"[\u0400-\u04ff]", "uk" if hint == "uk" else "ru"), (r"[\u0600-\u06ff]", "ar"),
                           (r"[\u0e00-\u0e7f]", "th"), (r"[\u0590-\u05ff]", "he"), (r"[\u0370-\u03ff]", "el"),
                           (r"[\u0900-\u097f]", "hi"), (r"[\u1ea0-\u1ef9]", "vi")):
@@ -1281,6 +1285,8 @@ class SenseVoiceASR:
         lang = (r.lang or "").strip("<|>") or "zh"
         event = (getattr(r, "event", "") or "").strip("<|>")
         text = r.text.strip()
+        if lang == "ja":
+            text = close_japanese_spaces(text)
         letters = _PUNCT.sub("", text)
         if is_junk(text) or (event in NON_SPEECH_EVENTS and len(letters) < 4):
             text = ""  # music, laughter, a stray syllable...
@@ -1330,6 +1336,16 @@ class Qwen3Refiner:
         """Second-listen interface, like Qwen3GpuASR.refine. This version can't be told which language
         to expect or say which one it heard, so the caller checks the writing instead."""
         return self.transcribe(audio16), ""
+
+
+_JA_CHARS = "\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uff00-\uffef"
+
+
+def close_japanese_spaces(text):
+    """SenseVoice writes Japanese with a space between words (持ち主 と はぐれ た); Japanese has none.
+    Spaces next to English words stay."""
+    text = re.sub(f"(?<=[{_JA_CHARS}]) +(?=[{_JA_CHARS}0-9])", "", text)
+    return re.sub(f"(?<=[0-9]) +(?=[{_JA_CHARS}])", "", text)
 
 
 def trusted_asr_text(text, seconds):
@@ -1652,6 +1668,74 @@ def load_asr(engine, device, status, game_mode=True, words=()):
                 status(f"Qwen3-ASR couldn't load ({str(e)[:80]}) - using SenseVoice only")
         return asr
     return WhisperASR(engine.split("-", 1)[1], device, status)
+
+
+# --------------------------------------------------------------------------
+# Japanese: ReazonSpeech, trained on 35,000 hours of Japanese TV. Far better at Japanese words than
+# the general models; about 160 MB, and a fraction of a second on the CPU per line. It's
+# downloaded the first time Japanese is picked or keeps coming up.
+# --------------------------------------------------------------------------
+JA_URL = "https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/main"
+JA_DIR = os.path.join(MODELS_DIR, "reazonspeech-k2-v2")
+JA_FILES = ["encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.int8.onnx",
+            "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt"]
+
+
+def ensure_japanese(status):
+    os.makedirs(JA_DIR, exist_ok=True)
+    for f in JA_FILES:
+        path = os.path.join(JA_DIR, f)
+        if not os.path.exists(path):
+            download(f"{JA_URL}/{f}", path, status, "Japanese speech model (first time only, 160 MB)")
+    return JA_DIR
+
+
+class JapaneseASR:
+    """Listens to Japanese lines a second time. Loaded in the background on first use."""
+
+    def __init__(self):
+        self.rec = None
+        self.lock = threading.Lock()
+        self.started = False
+
+    def prepare(self, status):
+        if self.started:
+            return
+        self.started = True  # once per run, even if it fails
+
+        def work():
+            try:
+                d = ensure_japanese(status)
+                import sherpa_onnx
+                rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+                    encoder=os.path.join(d, JA_FILES[0]), decoder=os.path.join(d, JA_FILES[1]),
+                    joiner=os.path.join(d, JA_FILES[2]), tokens=os.path.join(d, JA_FILES[3]),
+                    num_threads=2, provider="cpu")
+                self.rec = rec
+                self.listen(np.zeros(WHISPER_SR // 2, np.float32))  # warm-up
+                log("Japanese speech model ready")
+                status("Japanese speech model ready")
+            except Exception as e:
+                self.rec = None
+                log("Japanese speech model unavailable:", traceback.format_exc())
+                status(f"Japanese speech model couldn't load ({str(e)[:60]})")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def listen(self, audio16):
+        """The Japanese words, or '' (not loaded yet, or no speech)."""
+        rec = self.rec
+        if rec is None:
+            return ""
+        with self.lock:
+            s = rec.create_stream()
+            s.accept_waveform(WHISPER_SR, audio16)
+            rec.decode_stream(s)
+            text = (s.result.text or "").strip()
+        return trusted_asr_text(text, len(audio16) / WHISPER_SR)
+
+
+JAPANESE = JapaneseASR()
 
 
 # --------------------------------------------------------------------------
@@ -2265,6 +2349,7 @@ class Listener(threading.Thread):
             cap = open_capture(self.cfg, on_error=lambda e: self.out.put(("error", e)))
             log(f"Listening to: {cap.name} @ {cap.sr} Hz")
             self.out.put(("listening", cap.name))
+            self._want_japanese()  # ready for the first line, if Japanese is picked or usual
             if getattr(self.asr, "refiner", None):
                 threading.Thread(target=self._refine_loop, daemon=True).start()
             self.loop(cap.q, cap.sr)
@@ -2425,6 +2510,8 @@ class Listener(threading.Thread):
     def _publish(self, kind, line_id, text, det, spk, audio16, alt=None):
         whisper = self.asr.kind == "whisper"
         lang, to = self._classify(text, det)
+        if lang == "ja":
+            text, alt, lang, to = self._japanese(text, alt, lang, to, audio16)
         if self.cfg.get("hide_english") and to is None:
             self.out.put(("retract", line_id))
             return
@@ -2442,6 +2529,22 @@ class Listener(threading.Thread):
             eng = self.asr.translate(audio16, det)
             if eng:
                 self.out.put(("translated", line_id, eng, text))
+
+    def _want_japanese(self):
+        """Gets the Japanese speech model going if Japanese is picked or keeps coming up."""
+        if (self.cfg.get("language") or "") == "ja" or "ja" in usual_languages():
+            JAPANESE.prepare(lambda s: self.out.put(("status", s)))
+
+    def _japanese(self, text, alt, lang, to, audio16):
+        """A Japanese line is also heard by the Japanese speech model, which gets Japanese words right
+        far more often. Its version is shown, and the translator gets the other one alongside it."""
+        self._want_japanese()
+        better = JAPANESE.listen(audio16) if audio16 is not None else ""
+        if not better or not has_foreign_script(better):
+            return text, alt, lang, to
+        log(f"  Japanese speech model: {better!r}")
+        lang2, to2 = self._classify(better, "ja")
+        return better, text, lang2, to2
 
     # ---- audio loop ----
     @staticmethod

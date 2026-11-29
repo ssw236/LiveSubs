@@ -29,7 +29,8 @@ fullscreen games while it runs.
 - **Topic and custom words.** Tell it what you're watching and which names or terms to expect.
 
 Supported speech: Mandarin, Cantonese, Korean, Japanese and English with SenseVoice + Qwen3-ASR (Qwen3-ASR
-also handles many other languages), or any language Whisper supports.
+also handles many other languages), or any language Whisper supports. Japanese lines are also heard by a
+Japanese speech model (ReazonSpeech), which gets Japanese words right far more often.
 
 ## Requirements
 
@@ -50,8 +51,9 @@ also handles many other languages), or any language Whisper supports.
 
    It only downloads what the default setup uses. A few extras download by themselves the first time
    they're needed: Qwen3-VL (screenshots, if the text reader can't run), the CPU version of Qwen3-ASR (if
-   your graphics card can't run it), and the other translator if you switch to it. The installer also
-   offers an optional GPU speed-up for the Whisper speech engines (1.7 GB).
+   your graphics card can't run it), the Japanese speech model (160 MB, once Japanese is picked or keeps
+   coming up), and the other translator if you switch to it. The installer also offers an optional GPU
+   speed-up for the Whisper speech engines (1.7 GB).
 3. Open **LiveSubs** from the Desktop shortcut.
 
 In games, use **Windowed Fullscreen** (borderless) display mode. Exclusive fullscreen doesn't allow any
@@ -146,6 +148,7 @@ speakers / chosen apps (WASAPI loopback)
   → Silero VAD: is someone talking?
   → SenseVoice: instant first version of the line      (not used in Game mode)
   → Qwen3-ASR via llama.cpp (GPU): careful listen      (CPU version if there's no GPU)
+  → ReazonSpeech (CPU): Japanese lines heard again     (only for Japanese)
   → Qwen3 14B via llama.cpp (GPU): natural translation (English or your caption language)
   → caption box + history
 ```
@@ -161,6 +164,7 @@ translator; Qwen3-VL 8B is the fallback reader. Speaker colours use a 3D-Speaker
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) with [Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF),
   [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF) and
   [Qwen3-ASR](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF)
+- [ReazonSpeech](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) Japanese speech model (k2 zipformer)
 - [RapidOCR](https://github.com/RapidAI/RapidOCR) with [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) models
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch),
   [pycaw](https://github.com/AndreMiras/pycaw)
