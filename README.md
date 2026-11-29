@@ -30,7 +30,8 @@ fullscreen games while it runs.
 
 Supported speech: Mandarin, Cantonese, Korean, Japanese and English with SenseVoice + Qwen3-ASR (Qwen3-ASR
 also handles many other languages), or any language Whisper supports. Japanese lines are also heard by a
-Japanese speech model (ReazonSpeech), which gets Japanese words right far more often.
+Japanese speech model (ReazonSpeech); the translator works out what was really said from both versions,
+and the line shown is updated to match.
 
 ## Requirements
 

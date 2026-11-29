@@ -243,6 +243,8 @@ TRANSLATE_PROMPT = (
     "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines and "
     "say it the way English would. Katakana words are often English loanwords (ゲーム = game) or names: "
     "use the English word or the name.\n"
+    "- If the new line is only a word or two, translate just that (はい -> \"Yeah.\", おはよう -> "
+    "\"Morning!\", 上手 -> \"You're good!\"). Don't fill in what it might mean from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong characters, "
     "homophones or missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence (for example Mandarin with English words). "
@@ -276,6 +278,8 @@ TRANSLATE_PROMPT_ANY = (
     "an idiom or slang term literally.\n"
     "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
     "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
+    "- If the new line is only a word or two, translate just that. Don't fill in what it might mean "
+    "from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong words, homophones or "
     "missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence. Blend everything into ONE natural {short} line. "
@@ -330,8 +334,9 @@ FORMAT_ENGLISH = "\nReply with ONLY the English subtitle - no quotes, notes, lab
 FORMAT_FIX = (
     "\nReply in exactly this format and nothing else:\n"
     "ENGLISH: <the natural English subtitle>\n"
-    "FIXED: <the new line in its original language with word spacing and obvious "
-    "speech-recognition mistakes corrected; otherwise unchanged>"
+    "FIXED: <the new line in its original language as it was most likely really said (worked out from "
+    "both versions if there are two), with word spacing and obvious speech-recognition mistakes "
+    "corrected; otherwise unchanged>"
 )
 FIX_LANGS = {"ko"}  # SenseVoice's Korean word spacing needs repairing; other languages don't
 
@@ -2101,8 +2106,9 @@ def _unquote(text):
     return text
 
 
-def parse_translation(text, original):
-    """Returns (fixed_original, translation). Handles 'ENGLISH:/TRANSLATION:/FIXED:' replies and plain replies."""
+def parse_translation(text, original, alt=None):
+    """Returns (fixed_original, translation). Handles 'ENGLISH:/TRANSLATION:/FIXED:' replies and plain replies.
+    alt: a second recognizer's version of the line, which the fixed line may be based on instead."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     eng_m = re.search(r"(?:ENGLISH|TRANSLATION):\s*(.*?)\s*(?=\n\s*FIXED:|$)", text, flags=re.S | re.I)
     fix_m = re.search(r"FIXED:\s*(.*?)\s*(?=\n\s*(?:ENGLISH|TRANSLATION):|$)", text, flags=re.S | re.I)
@@ -2114,8 +2120,11 @@ def parse_translation(text, original):
         eng = text
     eng = _unquote(eng.strip().split("\n\n")[0])
     fixed = _unquote(fix_m.group(1).strip().split("\n")[0]) if fix_m else ""
-    # Only accept the "fix" if it's a light touch-up, never a rewrite.
-    if not fixed or abs(len(fixed.replace(" ", "")) - len(original.replace(" ", ""))) > max(3, len(original) // 4):
+    # Only accept the "fix" if it's a light touch-up of one of the versions, never a rewrite.
+    def close(v):
+        return abs(len(fixed.replace(" ", "")) - len(v.replace(" ", ""))) <= max(3, len(v) // 4)
+
+    if not fixed or not (close(original) or (alt and close(alt))):
         fixed = original
     return fixed, eng
 
@@ -2260,7 +2269,7 @@ class Translator(threading.Thread):
         reply = HOST.chat(self.cfg["translator"], self._messages(text, lang, context, fix, alt, target),
                           max_tokens=250 if fix else 120, temperature=0.3, timeout=60,
                           on_text=stream if on_english else None)
-        return parse_translation(reply, text)
+        return parse_translation(reply, text, alt)
 
     def submit(self, line_id, text, lang, alt=None, fix=None, target="en"):
         """alt: how a second recognizer heard the line. fix: also ask for a corrected original.
@@ -2523,8 +2532,11 @@ class Listener(threading.Thread):
             return
         if self.translator.ready_model:
             differs = alt and _PUNCT.sub("", alt).lower() != _PUNCT.sub("", text).lower()
-            self.translator.submit(line_id, text, lang, alt=alt if differs else None, target=to,
-                                   fix=lang in FIX_LANGS and kind != "refined" and self.asr.kind == "sensevoice")
+            # two different Japanese versions: the translator also writes out what was really said,
+            # which then replaces the line shown, so the original always matches the translation
+            fix = (lang in FIX_LANGS and kind != "refined" and self.asr.kind == "sensevoice") or (
+                lang == "ja" and bool(differs))
+            self.translator.submit(line_id, text, lang, alt=alt if differs else None, target=to, fix=fix)
         elif whisper:  # no AI translator: fall back to Whisper's own (English only)
             eng = self.asr.translate(audio16, det)
             if eng:
@@ -2537,14 +2549,17 @@ class Listener(threading.Thread):
 
     def _japanese(self, text, alt, lang, to, audio16):
         """A Japanese line is also heard by the Japanese speech model, which gets Japanese words right
-        far more often. Its version is shown, and the translator gets the other one alongside it."""
+        more often - but on a short or unclear line it can write just a syllable or two. The fuller of
+        the two versions is shown first; the translator gets both, and its corrected line replaces it."""
         self._want_japanese()
-        better = JAPANESE.listen(audio16) if audio16 is not None else ""
-        if not better or not has_foreign_script(better):
+        other = JAPANESE.listen(audio16) if audio16 is not None else ""
+        if not other or not has_foreign_script(other):
             return text, alt, lang, to
-        log(f"  Japanese speech model: {better!r}")
-        lang2, to2 = self._classify(better, "ja")
-        return better, text, lang2, to2
+        log(f"  Japanese speech model: {other!r}")
+        if len(_PUNCT.sub("", other)) >= 0.75 * len(_PUNCT.sub("", text)):
+            text, other = other, text
+        lang2, to2 = self._classify(text, "ja")
+        return text, other, lang2, to2
 
     # ---- audio loop ----
     @staticmethod
