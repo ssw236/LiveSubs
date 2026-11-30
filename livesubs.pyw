@@ -98,6 +98,85 @@ LANGUAGES = [
 LANG_NAME = {code: name for name, code in LANGUAGES if code}
 LANG_NAME["other"] = "Other language"  # Latin-script speech that isn't English, language not set
 SENSEVOICE_LANGS = {"zh", "yue", "ko", "ja", "en"}
+EAST_ASIAN = {"zh", "yue", "ja", "ko"}
+LATIN_SCRIPT = {"en", "es", "fr", "de", "pt", "it", "id", "tr", "pl", "nl", "tl", "vi",
+                "ms", "sv", "da", "fi", "cs", "ro", "hu"}
+
+
+def spoken_label(code):
+    """How a choice appears under Spoken language. English is always allowed next to the language
+    picked, because people mix it in (English words in Mandarin, an English-speaking teammate...)."""
+    if not code:
+        return "Auto-detect"
+    return "English only" if code == "en" else f"{LANG_NAME[code]} + English"
+
+
+def allowed_languages(picked):
+    """What speech can be recognised as: the language picked under Spoken language, plus English.
+    None = any language (auto-detect)."""
+    return {picked, "en"} if picked else None
+
+
+# The languages of the last few dozen clear lines this run of LiveSubs has heard (for auto-detect)
+HEARD_LANGUAGES = collections.deque(maxlen=40)
+
+
+def note_language(text, lang):
+    """Counts a finished line towards the languages being spoken, if it's long enough to be sure of
+    (short lines are the ones that get the wrong language)."""
+    cjk = len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
+    words = len(re.findall(r"[^\W\d_\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2,}", text))
+    if lang and lang != "other" and (cjk >= 6 or words >= 4):
+        HEARD_LANGUAGES.append(lang)
+
+
+def usual_languages():
+    """The languages being spoken, most heard first: each one at least 2 of the recent clear lines and
+    at least 15% of them, so a few early mistakes fade out."""
+    heard = list(HEARD_LANGUAGES)  # (lines are added from two threads)
+    return [c for c, n in collections.Counter(heard).most_common() if n >= 2 and n >= 0.15 * len(heard)]
+
+
+def language_family(code):
+    """Languages that get taken for one another: Mandarin, Cantonese, Japanese and Korean; English and
+    the other European languages; Russian and Ukrainian."""
+    return next((f for f in (EAST_ASIAN, LATIN_SCRIPT, {"ru", "uk"}) if code in f), {code})
+
+
+def closest_expected(heard, expect, strict):
+    """Without Qwen3-ASR's odds: a guess at what speech heard as `heard` (not expected) really was,
+    or None to keep it as heard."""
+    same = [c for c in expect if c in language_family(heard)]
+    if same:  # e.g. Mandarin heard as Cantonese, Japanese or Korean, or English heard as German
+        return same[0]
+    return expect[0] if strict and expect else None
+
+
+def name_odds(top, code):
+    """Qwen3-ASR's log-odds for language `code` where it names the language: the best of the candidate
+    tokens that are its name or the start of it (' Cant' for Cantonese). None if it isn't a candidate."""
+    names = [n for n, c in QWEN3_LANGS.items() if c == code]
+    best = None
+    for t in top:
+        piece = (t.get("token") or "").strip().lower()
+        if piece and any(n == piece or (len(piece) >= 3 and n.startswith(piece)) for n in names):
+            best = t["logprob"] if best is None else max(best, t["logprob"])
+    return best
+
+
+def fits_language(text, det, picked):
+    """Could this line be in the picked Spoken language or English? Judged by its writing, so
+    Chinese characters alone fit Mandarin, Cantonese and Japanese alike."""
+    if not picked or not has_foreign_script(text):  # plain Latin letters: English at least
+        return True
+    lang = text_language(text, det or picked)
+    if lang in (picked, "en"):
+        return True
+    if lang in ("zh", "yue"):
+        return picked in ("zh", "yue", "ja")
+    if lang in ("ru", "uk"):
+        return picked in ("ru", "uk")
+    return False
 
 # Windows fonts that actually contain each script's characters.
 SCRIPT_FONTS = {
@@ -124,9 +203,14 @@ DEFAULTS = {
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
     "click_through": False, "autostart": True, "pos": None,
-    "history": 2, "speakers": True, "save_history": True, "layout_v": 2,
+    "history": 2, "speakers": True, "layout_v": 2,
     "game_mode": True, "target": "en", "both_ways": False,
+    "usual_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
 }
+
+# Chat logs of this many sessions stay on disk (a session = each time LiveSubs is opened);
+# older ones delete themselves.
+KEEP_SESSIONS = 2
 
 _ASR_REL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 SV_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
@@ -156,6 +240,11 @@ TRANSLATE_PROMPT = (
     "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
     "- Drop filler and honorific noise that sounds unnatural in English (e.g. 啊/嘛/吧, 요/죠, ね/よ) "
     "but keep the feeling it adds.\n"
+    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines and "
+    "say it the way English would. Katakana words are often English loanwords (ゲーム = game) or names: "
+    "use the English word or the name.\n"
+    "- If a Japanese line is only a word or two, translate just that (はい -> \"Yeah.\", おはよう -> "
+    "\"Morning!\", 上手 -> \"You're good!\"). Don't fill in what it might mean from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong characters, "
     "homophones or missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence (for example Mandarin with English words). "
@@ -188,6 +277,9 @@ TRANSLATE_PROMPT_ANY = (
     "- Turn slang, internet slang and idioms into the natural {short} equivalent. Never translate "
     "an idiom or slang term literally.\n"
     "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
+    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
+    "- If a Japanese line is only a word or two, translate just that. Don't fill in what it might mean "
+    "from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong words, homophones or "
     "missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence. Blend everything into ONE natural {short} line. "
@@ -242,8 +334,9 @@ FORMAT_ENGLISH = "\nReply with ONLY the English subtitle - no quotes, notes, lab
 FORMAT_FIX = (
     "\nReply in exactly this format and nothing else:\n"
     "ENGLISH: <the natural English subtitle>\n"
-    "FIXED: <the new line in its original language with word spacing and obvious "
-    "speech-recognition mistakes corrected; otherwise unchanged>"
+    "FIXED: <the new line in its original language as it was most likely really said (worked out from "
+    "both versions if there are two), with word spacing and obvious speech-recognition mistakes "
+    "corrected; otherwise unchanged>"
 )
 FIX_LANGS = {"ko"}  # SenseVoice's Korean word spacing needs repairing; other languages don't
 
@@ -277,6 +370,25 @@ _line_ids = itertools.count(1)
 
 def log(*a):
     print(time.strftime("[%H:%M:%S]"), *a, flush=True)
+
+
+_log_lock = threading.Lock()
+_fresh_logs = set()
+
+
+def open_log(path, binary=False):
+    """Opens a log for a helper program to write to. Like livesubs.log, each log starts empty the
+    first time it's used in a run, so the logs never pile up."""
+    with _log_lock:
+        if path not in _fresh_logs:
+            _fresh_logs.add(path)
+            try:
+                open(path, "w").close()
+            except OSError:
+                pass
+    if binary:
+        return open(path, "ab")
+    return open(path, "a", encoding="utf-8", errors="replace")
 
 
 BELOW_NORMAL = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
@@ -336,6 +448,9 @@ def load_settings():
         cfg["translator"] = DEFAULTS["translator"]
     if cfg.get("target") not in dict(TARGETS).values():
         cfg["target"] = "en"
+    heard = cfg.get("usual_languages")
+    cfg["usual_languages"] = ([c for c in heard if isinstance(c, str) and c in LANG_NAME][-40:]
+                              if isinstance(heard, list) else [])
     if saved and saved.get("asr_v", 1) < 2 and cfg["engine"] == "sensevoice":
         cfg["engine"] = "qwen3"  # one-time switch to the more accurate two-pass speech recognition
     cfg["asr_v"] = 2
@@ -394,7 +509,7 @@ def text_language(text, hint="en"):
     if re.search(r"[\u3040-\u30ff]", text):
         return "ja"
     if re.search(r"[\u3400-\u9fff\uf900-\ufaff]", text):
-        return "yue" if hint == "yue" else "zh"
+        return hint if hint in ("yue", "ja") else "zh"  # Japanese can be all kanji (大丈夫, 了解)
     for pattern, code in ((r"[\u0400-\u04ff]", "uk" if hint == "uk" else "ru"), (r"[\u0600-\u06ff]", "ar"),
                           (r"[\u0e00-\u0e7f]", "th"), (r"[\u0590-\u05ff]", "he"), (r"[\u0370-\u03ff]", "el"),
                           (r"[\u0900-\u097f]", "hi"), (r"[\u1ea0-\u1ef9]", "vi")):
@@ -1175,6 +1290,8 @@ class SenseVoiceASR:
         lang = (r.lang or "").strip("<|>") or "zh"
         event = (getattr(r, "event", "") or "").strip("<|>")
         text = r.text.strip()
+        if lang == "ja":
+            text = close_japanese_spaces(text)
         letters = _PUNCT.sub("", text)
         if is_junk(text) or (event in NON_SPEECH_EVENTS and len(letters) < 4):
             text = ""  # music, laughter, a stray syllable...
@@ -1220,7 +1337,20 @@ class Qwen3Refiner:
             text = (s.result.text or "").strip()
         return trusted_asr_text(text, len(audio16) / WHISPER_SR)
 
-    refine = transcribe  # second-listen interface (same as Qwen3GpuASR.refine)
+    def refine(self, audio16, expect=None, strict=True, quick_lang="", quick_text=""):
+        """Second-listen interface, like Qwen3GpuASR.refine. This version can't be told which language
+        to expect or say which one it heard, so the caller checks the writing instead."""
+        return self.transcribe(audio16), ""
+
+
+_JA_CHARS = "\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uff00-\uffef"
+
+
+def close_japanese_spaces(text):
+    """SenseVoice writes Japanese with a space between words (持ち主 と はぐれ た); Japanese has none.
+    Spaces next to English words stay."""
+    text = re.sub(f"(?<=[{_JA_CHARS}]) +(?=[{_JA_CHARS}0-9])", "", text)
+    return re.sub(f"(?<=[0-9]) +(?=[{_JA_CHARS}])", "", text)
 
 
 def trusted_asr_text(text, seconds):
@@ -1241,6 +1371,13 @@ QWEN3_LANGS = {
     "hebrew": "he", "malay": "ms", "swedish": "sv", "danish": "da", "finnish": "fi", "czech": "cs",
     "persian": "fa", "romanian": "ro", "hungarian": "hu", "macedonian": "mk",
 }
+# Qwen3-ASR can be told which language to write (not Ukrainian or Hebrew: it doesn't know them)
+QWEN3_FORCE = {
+    "zh": "Chinese", "en": "English", "yue": "Cantonese", "ja": "Japanese", "ko": "Korean", "es": "Spanish",
+    "fr": "French", "de": "German", "ru": "Russian", "pt": "Portuguese", "it": "Italian", "ar": "Arabic",
+    "hi": "Hindi", "th": "Thai", "vi": "Vietnamese", "id": "Indonesian", "tr": "Turkish", "pl": "Polish",
+    "nl": "Dutch", "tl": "Filipino", "el": "Greek",
+}
 
 
 def parse_qwen3_asr(reply):
@@ -1258,6 +1395,14 @@ def parse_qwen3_asr(reply):
         text = ""  # only a language tag: nothing was said
     text = text.replace("</asr_text>", "").strip()
     return text, lang
+
+
+def plain_asr_text(reply):
+    """Qwen3-ASR's reply when it was told the language: just the words."""
+    text = re.sub(r"<think>.*?</think>", "", reply or "", flags=re.S)
+    if "<asr_text>" in text:  # it named a language anyway
+        text = text.split("<asr_text>", 1)[1]
+    return text.replace("</asr_text>", "").strip()
 
 
 def wav_base64(audio16):
@@ -1295,18 +1440,46 @@ class Qwen3GpuASR:
         self.failures = 0
         self.listen(np.zeros(WHISPER_SR, np.float32), raise_errors=True)  # warm-up: the engine answers
 
-    def listen(self, audio16, raise_errors=False):
-        """(text, language code) - text is '' for no speech, noise or an untrustworthy result."""
+    # On auto-detect, speech heard as a language that isn't expected is kept only if Qwen3-ASR is at
+    # least 100 times surer of it than of every expected language (log-odds difference)
+    NEW_LANGUAGE_MARGIN = 4.6
+
+    # When the quick first listen heard English and Qwen3-ASR heard something else, English wins
+    # unless Qwen3-ASR is at least 10 times surer of its own language (log-odds difference)
+    ENGLISH_MARGIN = 2.3
+
+    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quick_lang="", quick_text=""):
+        """(text, language code) - text is '' for no speech, noise or an untrustworthy result.
+        expect: the languages the speech should be in (None = any). Speech heard as another one
+        (Mandarin taken for Cantonese or Japanese, say) is listened to again, told which expected
+        language to write: always when strict (a Spoken language was picked), and on auto-detect
+        unless Qwen3-ASR is far surer of the language it heard, i.e. a new language really is spoken.
+        quick_lang, quick_text: what the quick first listen (SenseVoice) heard. Accented English is the
+        one thing Qwen3-ASR often hears as another language ("nice" written as 没事), so when SenseVoice
+        heard English and Qwen3-ASR isn't sure of its own language, SenseVoice's English is kept."""
         audio16 = audio16[:WHISPER_SR * 30]
         seconds = len(audio16) / WHISPER_SR
+        max_tokens = int(min(400, 40 + 12 * seconds))
         messages = []
         if self.words:  # Qwen3-ASR reads the system text as context: these names/terms get heard right
             messages.append({"role": "system", "content": ", ".join(self.words)})
         messages.append({"role": "user", "content": [
             {"type": "input_audio", "input_audio": {"data": wav_base64(audio16), "format": "wav"}}]})
         try:
-            reply = ASR_HOST.chat(ASR_MODEL, messages, max_tokens=int(min(400, 40 + 12 * seconds)),
-                                  temperature=0.0, timeout=30)
+            text, lang = parse_qwen3_asr(self._ask(messages, max_tokens))
+            if expect and text and lang and lang not in expect:
+                redo = self._recheck(messages, expect, strict, lang)
+                if redo:
+                    # the reply starts the way Qwen3-ASR's own "language=" option makes it start
+                    reply = self._ask(messages + [{"role": "assistant",
+                                                   "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
+                    log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
+                    text, lang = plain_asr_text(reply), redo
+            if (quick_lang == "en" and quick_text and text and lang and lang != "en"
+                    and (not strict or not expect or "en" in expect) and self._maybe_english(messages, lang)):
+                log(f"  heard as {LANG_NAME.get(lang, lang)} ({text!r}), but the quick listen heard English"
+                    " and that's nearly as likely: keeping the quick version")
+                text, lang = quick_text, "en"
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1317,17 +1490,63 @@ class Qwen3GpuASR:
                 ASR_HOST.stop()
                 self.failures = 0
             return "", ""
-        text, lang = parse_qwen3_asr(reply)
         return trusted_asr_text(text, seconds), lang
 
-    def transcribe(self, audio16, language="", final=True):
+    @staticmethod
+    def _ask(messages, max_tokens, **kw):
+        return ASR_HOST.chat(ASR_MODEL, messages, max_tokens=max_tokens, temperature=0.0, timeout=30, **kw)
+
+    def _maybe_english(self, messages, heard):
+        """Is English close behind the language Qwen3-ASR heard (within 10 times as likely)?"""
+        try:
+            res = self._ask(messages + [{"role": "assistant", "content": "language"}], 1,
+                            extra={"logprobs": True, "top_logprobs": 20}, full=True)
+            top = res["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+        except Exception as e:
+            log("Qwen3-ASR's language odds unavailable:", e)
+            return False
+        english = name_odds(top, "en")
+        return english is not None and max(t["logprob"] for t in top) - english <= self.ENGLISH_MARGIN
+
+    def _recheck(self, messages, expect, strict, heard):
+        """The expected language to listen again as, or None to keep what was heard. Decided by
+        Qwen3-ASR's own odds for each language, at the point where it names the language."""
+        if strict and any(c not in QWEN3_FORCE for c in expect):
+            return None  # it can't be told the language picked (Ukrainian, Hebrew), so leave it be
+        choices = [c for c in expect if c in QWEN3_FORCE]
+        if not strict:  # auto-detect: only a mix-up with a similar language is fixed
+            choices = [c for c in choices if c in language_family(heard)]
+        if not choices:
+            return None
+        try:
+            res = self._ask(messages + [{"role": "assistant", "content": "language"}], 1,
+                            extra={"logprobs": True, "top_logprobs": 20}, full=True)
+            top = res["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+        except Exception as e:
+            log("Qwen3-ASR's language odds unavailable:", e)
+            top = None
+        if not top:
+            guess = closest_expected(heard, choices, strict)
+            return guess if guess in QWEN3_FORCE else None
+        odds = {c: name_odds(top, c) for c in choices}
+        odds = {c: lp for c, lp in odds.items() if lp is not None}
+        if not odds:  # none of the expected languages is even in the running
+            return closest_expected(heard, choices, True) if strict else None
+        best = max(odds, key=odds.get)
+        if strict:
+            return best
+        sure = max(t["logprob"] for t in top)  # the language it heard is its first choice
+        return None if sure - odds[best] >= self.NEW_LANGUAGE_MARGIN else best
+
+    def transcribe(self, audio16, language="", final=True, expect=None, strict=True):
         """Speech-model interface (Game mode: the only recognizer). Returns (text, language code)."""
-        text, lang = self.listen(audio16)
+        text, lang = self.listen(audio16, expect, strict)
         return text, lang or text_language(text, "en")
 
-    def refine(self, audio16):
-        """Second-listen interface (outside Game mode, after SenseVoice's quick version)."""
-        return self.listen(audio16)[0]
+    def refine(self, audio16, expect=None, strict=True, quick_lang="", quick_text=""):
+        """Second-listen interface (outside Game mode, after SenseVoice's quick version):
+        (text, language code). quick_lang, quick_text: the quick version."""
+        return self.listen(audio16, expect, strict, quick_lang=quick_lang, quick_text=quick_text)
 
 
 class SpeechGate:
@@ -1426,10 +1645,24 @@ class WhisperASR:
             vad_filter=True, condition_on_previous_text=False, without_timestamps=True,
         )
         text = " ".join(s.text.strip() for s in segs).strip()
-        return ("" if is_junk(text) else text), info.language
+        return ("" if is_junk(text) else text), info.language, info
 
-    def transcribe(self, audio16, language, final):
-        return self._run(audio16, "transcribe", language, final)
+    def transcribe(self, audio16, language, final, expect=None):
+        """language: the Spoken language picked. The speech can be that or English: Whisper decides
+        which, and has to pick one of the two if it heard something else. On auto-detect (language
+        ''), expect lists the languages usually heard: a similar one is kept only if Whisper is
+        100 times surer of it than of each of them (Mandarin taken for Cantonese, say)."""
+        if language == "en":
+            return self._run(audio16, "transcribe", "en", final)[:2]
+        text, lang, info = self._run(audio16, "transcribe", "", final)
+        allowed = allowed_languages(language)
+        expected = allowed or {c for c in (expect or ()) if c in language_family(lang)}
+        if expected and lang not in expected:
+            odds = dict(getattr(info, "all_language_probs", None) or [])
+            best = max(sorted(expected), key=lambda c: odds.get(c, 0.0))
+            if allowed or odds.get(lang, 1.0) < 100 * odds.get(best, 0.0):
+                text, lang, _ = self._run(audio16, "transcribe", best, final)
+        return text, lang
 
     def translate(self, audio16, language):
         return self._run(audio16, "translate", language, True)[0]
@@ -1464,6 +1697,73 @@ def load_asr(engine, device, status, game_mode=True, words=()):
                 status(f"Qwen3-ASR couldn't load ({str(e)[:80]}) - using SenseVoice only")
         return asr
     return WhisperASR(engine.split("-", 1)[1], device, status)
+
+
+# --------------------------------------------------------------------------
+# Japanese: ReazonSpeech, trained on 35,000 hours of Japanese TV. Far better at Japanese words than
+# the general models; about 160 MB, and a fraction of a second on the CPU per line. It's
+# downloaded the first time Japanese is picked or keeps coming up.
+# --------------------------------------------------------------------------
+JA_URL = "https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/main"
+JA_DIR = os.path.join(MODELS_DIR, "reazonspeech-k2-v2")
+JA_FILES = ["encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.int8.onnx",
+            "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt"]
+
+
+def ensure_japanese(status):
+    os.makedirs(JA_DIR, exist_ok=True)
+    for f in JA_FILES:
+        path = os.path.join(JA_DIR, f)
+        if not os.path.exists(path):
+            download(f"{JA_URL}/{f}", path, status, "Japanese speech model (first time only, 160 MB)")
+    return JA_DIR
+
+
+class JapaneseASR:
+    """Listens to Japanese lines a second time. Loaded in the background on first use."""
+
+    def __init__(self):
+        self.rec = None
+        self.lock = threading.Lock()
+        self.started = False
+
+    def prepare(self, status):
+        if self.started:
+            return
+        self.started = True  # once per run, even if it fails
+
+        def work():
+            try:
+                d = ensure_japanese(status)
+                import sherpa_onnx
+                rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+                    encoder=os.path.join(d, JA_FILES[0]), decoder=os.path.join(d, JA_FILES[1]),
+                    joiner=os.path.join(d, JA_FILES[2]), tokens=os.path.join(d, JA_FILES[3]),
+                    num_threads=2, provider="cpu")
+                self.rec = rec
+                self.listen(np.zeros(WHISPER_SR // 2, np.float32))  # warm-up
+                log("Japanese speech model ready")  # (not shown: it only matters once Japanese is heard)
+            except Exception as e:
+                self.rec = None
+                log("Japanese speech model unavailable:", traceback.format_exc())
+                status(f"Japanese speech model couldn't load ({str(e)[:60]})")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def listen(self, audio16):
+        """The Japanese words, or '' (not loaded yet, or no speech)."""
+        rec = self.rec
+        if rec is None:
+            return ""
+        with self.lock:
+            s = rec.create_stream()
+            s.accept_waveform(WHISPER_SR, audio16)
+            rec.decode_stream(s)
+            text = (s.result.text or "").strip()
+        return trusted_asr_text(text, len(audio16) / WHISPER_SR)
+
+
+JAPANESE = JapaneseASR()
 
 
 # --------------------------------------------------------------------------
@@ -1728,7 +2028,7 @@ class LlamaHost:
             # everything runs on the GPU, so the CPU side only needs a couple of threads,
             # and --poll 0 stops them spinning at 100% while waiting
             args += ["-t", "2", "-tb", "2", "--poll", "0"]
-        logf = open(LLM_LOG, "ab")
+        logf = open_log(LLM_LOG, binary=True)
         logf.write(f"\n===== {time.ctime()} {' '.join(args)}\n".encode())
         logf.flush()
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
@@ -1770,21 +2070,26 @@ class LlamaHost:
             set_priority(self.proc.pid, on)
             set_gpu_priority(self.proc, on)
 
-    def chat(self, key, messages, max_tokens=300, temperature=0.2, timeout=60, status=log, on_text=None):
-        """on_text(text_so_far) is called as the reply streams in, if given."""
+    def chat(self, key, messages, max_tokens=300, temperature=0.2, timeout=60, status=log, on_text=None,
+             extra=None, full=False):
+        """on_text(text_so_far) is called as the reply streams in, if given. A last message from the
+        assistant is the start of the reply, which the model carries on from. extra: more request
+        fields; full=True returns the whole response rather than just the text."""
         with self.lock:
             self.use(key, status)
-            body = json.dumps({
+            body = {
                 "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
                 "chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": True,
                 "stream": on_text is not None,
-            }).encode()
-            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", data=body,
+            }
+            body.update(extra or {})
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                                         data=json.dumps(body).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 if on_text is None:
                     res = json.loads(r.read().decode())
-                    return res["choices"][0]["message"].get("content") or ""
+                    return res if full else res["choices"][0]["message"].get("content") or ""
                 acc = ""
                 for raw in r:
                     line = raw.decode("utf-8", "replace").strip()
@@ -1824,8 +2129,9 @@ def _unquote(text):
     return text
 
 
-def parse_translation(text, original):
-    """Returns (fixed_original, translation). Handles 'ENGLISH:/TRANSLATION:/FIXED:' replies and plain replies."""
+def parse_translation(text, original, alt=None):
+    """Returns (fixed_original, translation). Handles 'ENGLISH:/TRANSLATION:/FIXED:' replies and plain replies.
+    alt: a second recognizer's version of the line, which the fixed line may be based on instead."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     eng_m = re.search(r"(?:ENGLISH|TRANSLATION):\s*(.*?)\s*(?=\n\s*FIXED:|$)", text, flags=re.S | re.I)
     fix_m = re.search(r"FIXED:\s*(.*?)\s*(?=\n\s*(?:ENGLISH|TRANSLATION):|$)", text, flags=re.S | re.I)
@@ -1837,8 +2143,11 @@ def parse_translation(text, original):
         eng = text
     eng = _unquote(eng.strip().split("\n\n")[0])
     fixed = _unquote(fix_m.group(1).strip().split("\n")[0]) if fix_m else ""
-    # Only accept the "fix" if it's a light touch-up, never a rewrite.
-    if not fixed or abs(len(fixed.replace(" ", "")) - len(original.replace(" ", ""))) > max(3, len(original) // 4):
+    # Only accept the "fix" if it's a light touch-up of one of the versions, never a rewrite.
+    def close(v):
+        return abs(len(fixed.replace(" ", "")) - len(v.replace(" ", ""))) <= max(3, len(v) // 4)
+
+    if not fixed or not (close(original) or (alt and close(alt))):
         fixed = original
     return fixed, eng
 
@@ -1983,7 +2292,7 @@ class Translator(threading.Thread):
         reply = HOST.chat(self.cfg["translator"], self._messages(text, lang, context, fix, alt, target),
                           max_tokens=250 if fix else 120, temperature=0.3, timeout=60,
                           on_text=stream if on_english else None)
-        return parse_translation(reply, text)
+        return parse_translation(reply, text, alt)
 
     def submit(self, line_id, text, lang, alt=None, fix=None, target="en"):
         """alt: how a second recognizer heard the line. fix: also ask for a corrected original.
@@ -2072,6 +2381,7 @@ class Listener(threading.Thread):
             cap = open_capture(self.cfg, on_error=lambda e: self.out.put(("error", e)))
             log(f"Listening to: {cap.name} @ {cap.sr} Hz")
             self.out.put(("listening", cap.name))
+            self._want_japanese()  # ready for the first line, if Japanese is picked or usual
             if getattr(self.asr, "refiner", None):
                 threading.Thread(target=self._refine_loop, daemon=True).start()
             self.loop(cap.q, cap.sr)
@@ -2085,10 +2395,46 @@ class Listener(threading.Thread):
 
     # ---- language setting ----
     def language(self):
+        """The language hint for the speech model: the Spoken language picked. On auto-detect,
+        SenseVoice gets the Chinese/Japanese/Korean language usually heard, if there's just one, so a
+        line it takes for another of those (Mandarin taken for Cantonese) is read again as that one."""
         lang = self.cfg.get("language") or ""
+        if not lang and self.asr.kind == "sensevoice":
+            usual = [c for c in self.expected()[0] if c in EAST_ASIAN]
+            lang = usual[0] if len(usual) == 1 else ""
         if self.asr.kind == "sensevoice" and lang not in SENSEVOICE_LANGS:
             return ""
         return lang
+
+    def expected(self):
+        """(languages, strict): what speech should be in. A picked Spoken language allows only it and
+        English (strict). Auto-detect expects the languages this run has been hearing (none at first);
+        others get through when the second listen is sure of them."""
+        picked = self.cfg.get("language") or ""
+        if picked:
+            return ([picked, "en"] if picked != "en" else ["en"]), True
+        return usual_languages(), False
+
+    def _transcribe(self, audio16, final):
+        if self.asr.kind == "qwen3gpu":
+            expect, strict = self.expected()
+            return self.asr.transcribe(audio16, final=final, expect=expect, strict=strict)
+        if self.asr.kind == "whisper":
+            return self.asr.transcribe(audio16, self.language(), final, expect=self.expected()[0])
+        return self.asr.transcribe(audio16, self.language(), final)
+
+    def _quick_ok(self, text, det):
+        """Can a line be shown as it was first heard? Not if it's in a language the speech isn't
+        expected in (SenseVoice guesses from the first second or so, and often takes Mandarin for
+        Cantonese): the second listen decides. With nothing to check it with, it's shown on
+        auto-detect, and dropped when a Spoken language was picked."""
+        expect, strict = self.expected()
+        if strict:
+            return fits_language(text, det, expect[0])
+        if not expect or getattr(self.asr, "refiner", None) is None:
+            return True
+        lang = text_language(text, det)
+        return lang not in EAST_ASIAN or lang in expect
 
     def fast_pass_ok(self):
         """SenseVoice only knows 5 languages; for others (Spanish, French...) only Qwen3-ASR is used."""
@@ -2100,15 +2446,24 @@ class Listener(threading.Thread):
         line_id, self.utt_id = self.utt_id or next(_line_ids), None
         refiner = getattr(self.asr, "refiner", None)
         if self.fast_pass_ok():
-            text, det = self.asr.transcribe(audio16, self.language(), True)
+            text, det = self._transcribe(audio16, True)
         else:
             text, det = "", self.cfg.get("language") or "en"
+        # A line in a language the speech isn't expected in isn't shown: the second listen decides.
+        # (Even when told the language, SenseVoice writes Japanese or Korean when it's sure enough.)
+        unfit = bool(text) and not self._quick_ok(text, det)
+        if unfit:
+            log(f"  not in the languages expected, not shown yet: {text!r}")
+            text = ""
         if not text and not refiner:
             self.out.put(("dropped", line_id))
             return
         spk = self.speakers.identify(audio16) if self.speakers and self.cfg.get("speakers", True) else None
         if not refiner:
             self._publish("final", line_id, text, det, spk, audio16)
+            return
+        if unfit:
+            self.refine_q.put((line_id, audio16, "", det, spk, False))
             return
         # Two-pass: show the quick version now if it looks like real speech, then let Qwen3-ASR
         # re-listen in the background and correct (or remove) it.
@@ -2135,11 +2490,18 @@ class Listener(threading.Thread):
         judged from what was actually said."""
         if self.asr.kind == "whisper":
             return det, caption_target(text, det, self.cfg, trust=True)
+        picked = self.cfg.get("language") or ""
         trusted = self._trusted_language()
-        lang = text_language(text, trusted or det)
+        trust = bool(trusted)
+        lang = text_language(text, det if picked and det in (picked, "en") else (trusted or det))
         if lang == "en" and needs_translation(text, "en"):
-            lang = "other"  # Latin letters but not English (Spanish, French...) with no language picked
-        return lang, caption_target(text, lang, self.cfg, trust=bool(trusted))
+            if not picked:
+                lang = "other"  # Latin letters but not English (Spanish, French...) with no language picked
+            elif picked in LATIN_SCRIPT:
+                lang = picked  # not English, so the other language picked
+            else:
+                trust = True  # of the two languages picked, only English is written in these letters
+        return lang, caption_target(text, lang, self.cfg, trust=trust)
 
     def _wants_translation(self, to):
         if to is None or self.cfg["show"] == "original":
@@ -2158,8 +2520,19 @@ class Listener(threading.Thread):
                     text = quick  # falling behind: skip the slow second listen for this line
                 else:
                     t0 = time.monotonic()
-                    text = self.asr.refiner.refine(audio16)
+                    expect, strict = self.expected()
+                    text, heard = self.asr.refiner.refine(audio16, expect, strict,
+                                                          quick_lang=det if quick else "", quick_text=quick)
                     log(f"  second listen ({(time.monotonic() - t0) * 1000:.0f} ms): {text!r}  (quick: {quick!r})")
+                    if strict and text and not fits_language(text, heard or det, expect[0]):
+                        log("  second listen is in a language that wasn't picked: keeping the quick version")
+                        text = quick
+                    elif heard:
+                        det = heard
+                    elif text and det not in expect and text_language(text, det) in ("zh", "yue"):
+                        # the CPU second listen can't say which language it heard, and Chinese
+                        # characters look the same either way: go with the Chinese language expected
+                        det = next((c for c in expect if c in ("zh", "yue")), det)
             except Exception:
                 log(traceback.format_exc())
                 text = quick
@@ -2171,22 +2544,49 @@ class Listener(threading.Thread):
     def _publish(self, kind, line_id, text, det, spk, audio16, alt=None):
         whisper = self.asr.kind == "whisper"
         lang, to = self._classify(text, det)
+        if lang == "ja":
+            text, alt, lang, to = self._japanese(text, alt, lang, to, audio16)
         if self.cfg.get("hide_english") and to is None:
             self.out.put(("retract", line_id))
             return
         wanted = self._wants_translation(to)
         self.out.put((kind, line_id, text, lang, wanted, spk, False))
         log(f"[{lang}] (speaker {spk}) {text}")
+        if not self.cfg.get("language"):  # only auto-detect learns the usual languages
+            note_language(text, lang)
         if not wanted:
             return
         if self.translator.ready_model:
             differs = alt and _PUNCT.sub("", alt).lower() != _PUNCT.sub("", text).lower()
-            self.translator.submit(line_id, text, lang, alt=alt if differs else None, target=to,
-                                   fix=lang in FIX_LANGS and kind != "refined" and self.asr.kind == "sensevoice")
+            # two different Japanese versions: the translator also writes out what was really said,
+            # which then replaces the line shown, so the original always matches the translation
+            fix = (lang in FIX_LANGS and kind != "refined" and self.asr.kind == "sensevoice") or (
+                lang == "ja" and bool(differs))
+            self.translator.submit(line_id, text, lang, alt=alt if differs else None, target=to, fix=fix)
         elif whisper:  # no AI translator: fall back to Whisper's own (English only)
             eng = self.asr.translate(audio16, det)
             if eng:
                 self.out.put(("translated", line_id, eng, text))
+
+    def _want_japanese(self):
+        """Gets the Japanese speech model going if Japanese is picked, or keeps coming up on auto-detect."""
+        picked = self.cfg.get("language") or ""
+        if picked == "ja" or (not picked and "ja" in usual_languages()):
+            JAPANESE.prepare(lambda s: self.out.put(("status", s)))
+
+    def _japanese(self, text, alt, lang, to, audio16):
+        """A Japanese line is also heard by the Japanese speech model, which gets Japanese words right
+        more often - but on a short or unclear line it can write just a syllable or two. The fuller of
+        the two versions is shown first; the translator gets both, and its corrected line replaces it."""
+        self._want_japanese()
+        other = JAPANESE.listen(audio16) if audio16 is not None else ""
+        if not other or not has_foreign_script(other):
+            return text, alt, lang, to
+        log(f"  Japanese speech model: {other!r}")
+        if len(_PUNCT.sub("", other)) >= 0.75 * len(_PUNCT.sub("", text)):
+            text, other = other, text
+        lang2, to2 = self._classify(text, "ja")
+        return text, other, lang2, to2
 
     # ---- audio loop ----
     @staticmethod
@@ -2286,8 +2686,8 @@ class Listener(threading.Thread):
             if now - last_run < self.asr.live_step or not self.fast_pass_ok():
                 continue
             last_run = now
-            text, det = self.asr.transcribe(to16k([ch for ch, _ in chunks]), self.language(), False)
-            if text:
+            text, det = self._transcribe(to16k([ch for ch, _ in chunks]), False)
+            if text and self._quick_ok(text, det):
                 lang, to = self._classify(text, det)
                 if self.cfg.get("hide_english") and to is None:
                     continue  # don't flash up a line that's going to be hidden anyway
@@ -3179,7 +3579,7 @@ class TextReader:
         console = os.path.join(os.path.dirname(exe), "python.exe")
         if os.path.basename(exe).lower() == "pythonw.exe" and os.path.exists(console):
             exe = console  # pipes are dependable with the console Python (no window is shown)
-        err = open(OCR_LOG, "a", encoding="utf-8", errors="replace")
+        err = open_log(OCR_LOG)
         self.replies = queue.Queue()
         self.proc = subprocess.Popen([exe, os.path.abspath(__file__), "--ocr-server"], cwd=APP_DIR,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
@@ -3654,6 +4054,31 @@ def list_sessions():
     return sorted(names, reverse=True)
 
 
+SESSION_NAME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}$")
+
+
+def saved_sessions():
+    """Every session with a chat log on disk (.jsonl and/or .txt), newest first. Only LiveSubs'
+    own file names count, so nothing else in the folder is ever touched."""
+    try:
+        files = os.listdir(HISTORY_DIR)
+    except OSError:
+        return []
+    names = {os.path.splitext(f)[0] for f in files if f.endswith((".jsonl", ".txt"))}
+    return sorted((n for n in names if SESSION_NAME.match(n)), reverse=True)
+
+
+def delete_sessions(names):
+    for name in names:
+        for ext in (".jsonl", ".txt"):
+            try:
+                os.remove(os.path.join(HISTORY_DIR, name + ext))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log("Couldn't delete an old chat log:", e)
+
+
 def load_session(name):
     out = []
     try:
@@ -3669,7 +4094,8 @@ def load_session(name):
 
 
 class History:
-    """Keeps every finished line and screenshot translation, and writes them to history/."""
+    """Keeps every finished line and screenshot translation, and writes them to history/ (one pair
+    of files per session). Only the last 2 sessions stay on disk: older chat logs delete themselves."""
     WAIT_FOR_ENGLISH = 20  # seconds to wait for a translation before logging without one
 
     def __init__(self, cfg):
@@ -3678,10 +4104,20 @@ class History:
         self.entries = []
         self.pending = {}     # line_id -> entry still waiting for its English
         self.listeners = []   # called with the full entry list whenever it changes
+        self.on_disk = False  # this session's log has been started
+        self.clean_up()
+
+    def clean_up(self):
+        """Deletes the chat logs older than the last KEEP_SESSIONS sessions. This session only counts
+        once something from it is saved, so the one before stays readable until then."""
+        names = saved_sessions()
+        keep = KEEP_SESSIONS - (1 if self.session in names else 0)
+        old = [n for n in names if n != self.session][keep:]
+        if old:
+            delete_sessions(old)
+            log(f"Deleted {len(old)} old chat log{'s' if len(old) != 1 else ''}")
 
     def _write(self, e):
-        if not self.cfg.get("save_history", True):
-            return
         try:
             os.makedirs(HISTORY_DIR, exist_ok=True)
             base = os.path.join(HISTORY_DIR, self.session)
@@ -3691,6 +4127,10 @@ class History:
                 f.write(format_entry(e) + "\n")
         except Exception as ex:
             log("Couldn't save history:", ex)
+            return
+        if not self.on_disk:
+            self.on_disk = True
+            self.clean_up()  # this session is now one of the kept ones
 
     def _commit(self, e):
         self.entries.append(e)
@@ -3784,17 +4224,10 @@ class HistoryWindow:
         self.text.bind("<Key>", lambda e: None if (e.state & 0x4 and e.keysym.lower() in ("c", "a")) else "break")
 
         bot = ttk.Frame(w, padding=10)
-        bot.pack(fill="x")
-        self.save_var = tk.BooleanVar(value=cfg.get("save_history", True))
-        ttk.Checkbutton(bot, text="Save chat logs to disk", variable=self.save_var,
-                        command=self._save_toggled).pack(side="left")
-        self.count = tk.StringVar()
-        ttk.Label(bot, textvariable=self.count, foreground="#888").pack(side="left", padx=12)
-        ttk.Button(bot, text="Open folder", command=self.open_folder).pack(side="right")
-        ttk.Button(bot, text="Export...", command=self.export).pack(side="right", padx=6)
-        ttk.Button(bot, text="Copy", command=self.copy).pack(side="right")
+        bot.pack(fill="x", side="bottom", before=mid)  # stays visible when the window is made small
+        ttk.Button(bot, text="Export...", command=self.export).pack(side="right")
 
-        self.entries, self.shown = [], []
+        self.entries, self.shown, self.sessions = [], [], None
         self.history.listeners.append(self._live)
         w.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_sessions()
@@ -3802,10 +4235,16 @@ class HistoryWindow:
 
     # ---- data ----
     def refresh_sessions(self):
-        past = [s for s in list_sessions() if s != self.history.session]
-        self.session_cb.config(values=[self.THIS] + past)
-        if not self.session_cb.get():
+        """Updates the session list. Returns True if the session being shown was deleted
+        (it switches back to this session)."""
+        names = [self.THIS] + [s for s in list_sessions() if s != self.history.session]
+        if names != self.sessions:
+            self.sessions = names
+            self.session_cb.config(values=names)
+        if self.session_cb.get() not in names:
             self.session_cb.set(self.THIS)
+            return True
+        return False
 
     def reload(self):
         sel = self.session_cb.get()
@@ -3813,7 +4252,9 @@ class HistoryWindow:
         self.render(scroll_end=True)
 
     def _live(self, entries):
-        if self.session_cb.get() == self.THIS:
+        if self.refresh_sessions():  # an old log just deleted itself while it was being read
+            self.reload()
+        elif self.session_cb.get() == self.THIS:
             self.entries = list(entries)
             at_end = self.text.yview()[1] > 0.98
             self.render(scroll_end=at_end)
@@ -3868,8 +4309,6 @@ class HistoryWindow:
                 end = f"{pos}+{len(q)}c"
                 t.tag_add("hit", pos, end)
                 start = end
-        n, total = len(self.shown), len(self.entries)
-        self.count.set(f"{n} of {total} lines" if q else f"{total} lines")
         if not self.entries:
             t.insert("end", "Nothing here yet - translated lines show up as they happen.", "time")
         if scroll_end:
@@ -3878,20 +4317,8 @@ class HistoryWindow:
             t.yview_moveto(y)
 
     # ---- buttons ----
-    def _save_toggled(self):
-        self.cfg["save_history"] = bool(self.save_var.get())
-        save_settings(self.cfg)
-
     def _as_text(self):
         return "\n".join(format_entry(e) for e in self.shown)
-
-    def copy(self):
-        try:
-            sel = self.text.get("sel.first", "sel.last")
-        except Exception:
-            sel = self._as_text()
-        self.win.clipboard_clear()
-        self.win.clipboard_append(sel)
 
     def export(self):
         from tkinter import filedialog
@@ -3904,17 +4331,11 @@ class HistoryWindow:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self._as_text())
 
-    def open_folder(self):
-        os.makedirs(HISTORY_DIR, exist_ok=True)
-        if sys.platform == "win32":
-            os.startfile(HISTORY_DIR)
-        else:
-            subprocess.Popen(["xdg-open", HISTORY_DIR])
-
     def show(self):
         self.win.deiconify()
         self.win.lift()
-        self.refresh_sessions()
+        if self.refresh_sessions():
+            self.reload()
 
     def close(self):
         if self._live in self.history.listeners:
@@ -3932,6 +4353,7 @@ class App:
 
         self.tk, self.ttk = tk, ttk
         self.cfg = load_settings()
+        HEARD_LANGUAGES.extend(self.cfg["usual_languages"])
         self.q = queue.Queue()
         self.asr = None
         self.speakers = None
@@ -4057,8 +4479,8 @@ class App:
 
         # Language
         row(8, "Spoken language")
-        self.lang_cb = ttk.Combobox(f, values=[n for n, _ in LANGUAGES], state="readonly")
-        self.lang_cb.set(next((n for n, code in LANGUAGES if code == c["language"]), "Auto-detect"))
+        self.lang_cb = ttk.Combobox(f, values=[spoken_label(code) for _, code in LANGUAGES], state="readonly")
+        self.lang_cb.set(spoken_label(c["language"] if c["language"] in dict(LANGUAGES).values() else ""))
         self.lang_cb.grid(row=8, column=1, sticky="ew")
         self.lang_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
 
@@ -4409,7 +4831,7 @@ class App:
             pass
 
     def simple_changed(self):
-        self.cfg["language"] = dict(LANGUAGES).get(self.lang_cb.get(), "")
+        self.cfg["language"] = {spoken_label(code): code for _, code in LANGUAGES}.get(self.lang_cb.get(), "")
         self.cfg["show"] = SHOW_MODES.get(self.show_cb.get(), "both")
         self.cfg["autostart"] = bool(self.auto_var.get())
         save_settings(self.cfg)
@@ -4664,6 +5086,7 @@ class App:
     def quit(self):
         lst = self.listener
         self.stop_listening()
+        self.cfg["usual_languages"] = list(HEARD_LANGUAGES)
         save_settings(self.cfg)
         if lst:
             lst.join(timeout=1.5)

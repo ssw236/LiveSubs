@@ -23,12 +23,15 @@ fullscreen games while it runs.
 - **Screenshot translation.** Press a hotkey and the screenshot comes back with the translation painted over
   the foreign text, right where it was (like Google Lens), usually in a second or two. Works on menus,
   chat, signs and video subtitles.
-- **History.** A searchable, timestamped log of every translated line, saved as plain text.
+- **History.** A searchable, timestamped log of every translated line. Only the last 2 sessions are kept;
+  older chat logs delete themselves.
 - **Game mode.** Speech recognition moves onto the graphics card, so the CPU is left to the game (see below).
 - **Topic and custom words.** Tell it what you're watching and which names or terms to expect.
 
 Supported speech: Mandarin, Cantonese, Korean, Japanese and English with SenseVoice + Qwen3-ASR (Qwen3-ASR
-also handles many other languages), or any language Whisper supports.
+also handles many other languages), or any language Whisper supports. Japanese lines are also heard by a
+Japanese speech model (ReazonSpeech); the translator works out what was really said from both versions,
+and the line shown is updated to match.
 
 ## Requirements
 
@@ -49,8 +52,9 @@ also handles many other languages), or any language Whisper supports.
 
    It only downloads what the default setup uses. A few extras download by themselves the first time
    they're needed: Qwen3-VL (screenshots, if the text reader can't run), the CPU version of Qwen3-ASR (if
-   your graphics card can't run it), and the other translator if you switch to it. The installer also
-   offers an optional GPU speed-up for the Whisper speech engines (1.7 GB).
+   your graphics card can't run it), the Japanese speech model (160 MB, once Japanese is picked or keeps
+   coming up), and the other translator if you switch to it. The installer also offers an optional GPU
+   speed-up for the Whisper speech engines (1.7 GB).
 3. Open **LiveSubs** from the Desktop shortcut.
 
 In games, use **Windowed Fullscreen** (borderless) display mode. Exclusive fullscreen doesn't allow any
@@ -81,7 +85,7 @@ reader isn't available, Qwen3-VL reads the screenshot instead, which takes longe
 - **Close it:** click it, press `Esc`, or press the same hotkey again (this also cancels one that's still
   being read).
 - **Copy the translation:** right-click it.
-- Every translated screenshot is saved in the history.
+- Translated screenshots go in the history too.
 
 ## Captions in other languages
 
@@ -92,12 +96,27 @@ Tick **Both ways** to translate in both directions: with captions in Chinese, En
 captions and Chinese speech gets English captions. That suits a mixed lobby or watching with someone who
 reads the other language. Screenshot translation uses the same caption language.
 
+## History
+
+**History & chat log** on the control panel shows every translated line and screenshot. Search it, pick the
+session to show, or **Export** it to a text file.
+
+Only the last 2 sessions are kept on your PC (each time you open LiveSubs is a session): this one and the one
+before. Older chat logs delete themselves.
+
 ## Tips for better accuracy
 
+- **Spoken language:** *Auto-detect* (the default) learns which languages it's hearing. Once a language
+  has come up in a couple of clear lines, a short or unclear line that sounds like a similar language
+  (Mandarin taken for Cantonese, Japanese or Korean, English taken for German) is read again as the
+  usual one. Another language still shows when the speech model is sure of it. It remembers the usual
+  languages for next time (only from what it hears on Auto-detect, so a call with a language picked
+  doesn't count). To allow only certain languages, pick one, e.g. *Chinese (Mandarin) +
+  English*: speech is then only ever written as that language or English, and anything else is left
+  out. Pick *English only* if nobody speaks anything else.
 - **Topic:** describe what you're watching, e.g. *"Valorant ranked, Chinese and English teammates"*.
 - **Custom words:** list names and terms, separated by commas (agent names, callouts, friends' names).
   These steer both the speech recognition and the translation.
-- **Spoken language:** set it if you know the language, instead of auto-detect.
 - **Listen to:** choose *Only these apps…* to ignore music and other programs.
 
 ## Playing games
@@ -120,9 +139,9 @@ These stay on your PC and are excluded from git by `.gitignore`:
 | Path | What it is |
 | --- | --- |
 | `models/` | Downloaded AI models and the llama.cpp engine |
-| `history/` | Your chat logs (`.txt` to read, `.jsonl` for the app) |
+| `history/` | Your chat logs from the last 2 sessions (`.txt` to read, `.jsonl` for the app) |
 | `settings.json` | Your settings |
-| `livesubs.log`, `ai-engine.log`, `text-reader.log` | Logs for troubleshooting |
+| `livesubs.log`, `ai-engine.log`, `text-reader.log` | Logs for troubleshooting. They start fresh each time LiveSubs opens |
 
 ## How it works
 
@@ -131,6 +150,7 @@ speakers / chosen apps (WASAPI loopback)
   → Silero VAD: is someone talking?
   → SenseVoice: instant first version of the line      (not used in Game mode)
   → Qwen3-ASR via llama.cpp (GPU): careful listen      (CPU version if there's no GPU)
+  → ReazonSpeech (CPU): Japanese lines heard again     (only for Japanese)
   → Qwen3 14B via llama.cpp (GPU): natural translation (English or your caption language)
   → caption box + history
 ```
@@ -146,6 +166,7 @@ translator; Qwen3-VL 8B is the fallback reader. Speaker colours use a 3D-Speaker
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) with [Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF),
   [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF) and
   [Qwen3-ASR](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF)
+- [ReazonSpeech](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) Japanese speech model (k2 zipformer)
 - [RapidOCR](https://github.com/RapidAI/RapidOCR) with [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) models
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch),
   [pycaw](https://github.com/AndreMiras/pycaw)
