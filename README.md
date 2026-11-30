@@ -110,7 +110,8 @@ before. Older chat logs delete themselves.
   has come up in a couple of clear lines, a short or unclear line that sounds like a similar language
   (Mandarin taken for Cantonese, Japanese or Korean, English taken for German) is read again as the
   usual one. Another language still shows when the speech model is sure of it. It remembers the usual
-  languages for next time. To allow only certain languages, pick one, e.g. *Chinese (Mandarin) +
+  languages for next time (only from what it hears on Auto-detect, so a call with a language picked
+  doesn't count). To allow only certain languages, pick one, e.g. *Chinese (Mandarin) +
   English*: speech is then only ever written as that language or English, and anything else is left
   out. Pick *English only* if nobody speaks anything else.
 - **Topic:** describe what you're watching, e.g. *"Valorant ranked, Chinese and English teammates"*.

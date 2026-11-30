@@ -205,7 +205,7 @@ DEFAULTS = {
     "click_through": False, "autostart": True, "pos": None,
     "history": 2, "speakers": True, "layout_v": 2,
     "game_mode": True, "target": "en", "both_ways": False,
-    "heard_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
+    "usual_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
 }
 
 # Chat logs of this many sessions stay on disk (a session = each time LiveSubs is opened);
@@ -448,8 +448,8 @@ def load_settings():
         cfg["translator"] = DEFAULTS["translator"]
     if cfg.get("target") not in dict(TARGETS).values():
         cfg["target"] = "en"
-    heard = cfg.get("heard_languages")
-    cfg["heard_languages"] = ([c for c in heard if isinstance(c, str) and c in LANG_NAME][-40:]
+    heard = cfg.get("usual_languages")
+    cfg["usual_languages"] = ([c for c in heard if isinstance(c, str) and c in LANG_NAME][-40:]
                               if isinstance(heard, list) else [])
     if saved and saved.get("asr_v", 1) < 2 and cfg["engine"] == "sensevoice":
         cfg["engine"] = "qwen3"  # one-time switch to the more accurate two-pass speech recognition
@@ -1337,7 +1337,7 @@ class Qwen3Refiner:
             text = (s.result.text or "").strip()
         return trusted_asr_text(text, len(audio16) / WHISPER_SR)
 
-    def refine(self, audio16, expect=None, strict=True):
+    def refine(self, audio16, expect=None, strict=True, quick_lang=""):
         """Second-listen interface, like Qwen3GpuASR.refine. This version can't be told which language
         to expect or say which one it heard, so the caller checks the writing instead."""
         return self.transcribe(audio16), ""
@@ -1444,12 +1444,19 @@ class Qwen3GpuASR:
     # least 100 times surer of it than of every expected language (log-odds difference)
     NEW_LANGUAGE_MARGIN = 4.6
 
-    def listen(self, audio16, expect=None, strict=True, raise_errors=False):
+    # When the quick first listen heard English and Qwen3-ASR heard something else, English wins
+    # unless Qwen3-ASR is at least 10 times surer of its own language (log-odds difference)
+    ENGLISH_MARGIN = 2.3
+
+    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quick_lang=""):
         """(text, language code) - text is '' for no speech, noise or an untrustworthy result.
         expect: the languages the speech should be in (None = any). Speech heard as another one
         (Mandarin taken for Cantonese or Japanese, say) is listened to again, told which expected
         language to write: always when strict (a Spoken language was picked), and on auto-detect
-        unless Qwen3-ASR is far surer of the language it heard, i.e. a new language really is spoken."""
+        unless Qwen3-ASR is far surer of the language it heard, i.e. a new language really is spoken.
+        quick_lang: the language the quick first listen (SenseVoice) heard. Accented English is the
+        one thing Qwen3-ASR often hears as another language ("nice" written as 没事), so when SenseVoice
+        heard English and Qwen3-ASR isn't sure, it listens again as English."""
         audio16 = audio16[:WHISPER_SR * 30]
         seconds = len(audio16) / WHISPER_SR
         max_tokens = int(min(400, 40 + 12 * seconds))
@@ -1468,6 +1475,12 @@ class Qwen3GpuASR:
                                                    "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
                     log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
                     text, lang = plain_asr_text(reply), redo
+            if quick_lang == "en" and text and lang and lang != "en" and (not strict or not expect or "en" in expect):
+                if self._maybe_english(messages, lang):
+                    reply = self._ask(messages + [{"role": "assistant", "content": "language English<asr_text>"}],
+                                      max_tokens)
+                    log(f"  heard as {LANG_NAME.get(lang, lang)}, but the quick listen heard English: listened again")
+                    text, lang = plain_asr_text(reply), "en"
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1483,6 +1496,18 @@ class Qwen3GpuASR:
     @staticmethod
     def _ask(messages, max_tokens, **kw):
         return ASR_HOST.chat(ASR_MODEL, messages, max_tokens=max_tokens, temperature=0.0, timeout=30, **kw)
+
+    def _maybe_english(self, messages, heard):
+        """Is English close behind the language Qwen3-ASR heard (within 10 times as likely)?"""
+        try:
+            res = self._ask(messages + [{"role": "assistant", "content": "language"}], 1,
+                            extra={"logprobs": True, "top_logprobs": 20}, full=True)
+            top = res["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+        except Exception as e:
+            log("Qwen3-ASR's language odds unavailable:", e)
+            return False
+        english = name_odds(top, "en")
+        return english is not None and max(t["logprob"] for t in top) - english <= self.ENGLISH_MARGIN
 
     def _recheck(self, messages, expect, strict, heard):
         """The expected language to listen again as, or None to keep what was heard. Decided by
@@ -1519,10 +1544,10 @@ class Qwen3GpuASR:
         text, lang = self.listen(audio16, expect, strict)
         return text, lang or text_language(text, "en")
 
-    def refine(self, audio16, expect=None, strict=True):
+    def refine(self, audio16, expect=None, strict=True, quick_lang=""):
         """Second-listen interface (outside Game mode, after SenseVoice's quick version):
-        (text, language code)."""
-        return self.listen(audio16, expect, strict)
+        (text, language code). quick_lang: the language the quick version was in."""
+        return self.listen(audio16, expect, strict, quick_lang=quick_lang)
 
 
 class SpeechGate:
@@ -1718,8 +1743,7 @@ class JapaneseASR:
                     num_threads=2, provider="cpu")
                 self.rec = rec
                 self.listen(np.zeros(WHISPER_SR // 2, np.float32))  # warm-up
-                log("Japanese speech model ready")
-                status("Japanese speech model ready")
+                log("Japanese speech model ready")  # (not shown: it only matters once Japanese is heard)
             except Exception as e:
                 self.rec = None
                 log("Japanese speech model unavailable:", traceback.format_exc())
@@ -2372,12 +2396,8 @@ class Listener(threading.Thread):
 
     # ---- language setting ----
     def language(self):
-        """The language hint for the speech model: the Spoken language picked. On auto-detect,
-        SenseVoice gets the Chinese/Japanese/Korean language usually heard, so a line it takes for
-        another of those (Mandarin taken for Cantonese) is read again as that one."""
+        """The language hint for the speech model: the Spoken language picked ('' on auto-detect)."""
         lang = self.cfg.get("language") or ""
-        if not lang and self.asr.kind == "sensevoice":
-            lang = next((c for c in self.expected()[0] if c in EAST_ASIAN), "")
         if self.asr.kind == "sensevoice" and lang not in SENSEVOICE_LANGS:
             return ""
         return lang
@@ -2497,7 +2517,8 @@ class Listener(threading.Thread):
                 else:
                     t0 = time.monotonic()
                     expect, strict = self.expected()
-                    text, heard = self.asr.refiner.refine(audio16, expect, strict)
+                    text, heard = self.asr.refiner.refine(audio16, expect, strict,
+                                                          quick_lang=det if quick else "")
                     log(f"  second listen ({(time.monotonic() - t0) * 1000:.0f} ms): {text!r}  (quick: {quick!r})")
                     if strict and text and not fits_language(text, heard or det, expect[0]):
                         log("  second listen is in a language that wasn't picked: keeping the quick version")
@@ -2527,7 +2548,8 @@ class Listener(threading.Thread):
         wanted = self._wants_translation(to)
         self.out.put((kind, line_id, text, lang, wanted, spk, False))
         log(f"[{lang}] (speaker {spk}) {text}")
-        note_language(text, lang)
+        if not self.cfg.get("language"):  # only auto-detect learns the usual languages
+            note_language(text, lang)
         if not wanted:
             return
         if self.translator.ready_model:
@@ -4326,7 +4348,7 @@ class App:
 
         self.tk, self.ttk = tk, ttk
         self.cfg = load_settings()
-        HEARD_LANGUAGES.extend(self.cfg["heard_languages"])
+        HEARD_LANGUAGES.extend(self.cfg["usual_languages"])
         self.q = queue.Queue()
         self.asr = None
         self.speakers = None
@@ -5059,7 +5081,7 @@ class App:
     def quit(self):
         lst = self.listener
         self.stop_listening()
-        self.cfg["heard_languages"] = list(HEARD_LANGUAGES)
+        self.cfg["usual_languages"] = list(HEARD_LANGUAGES)
         save_settings(self.cfg)
         if lst:
             lst.join(timeout=1.5)
