@@ -1399,8 +1399,8 @@ class Qwen3Refiner:
             text = (s.result.text or "").strip()
         return trusted_asr_text(text, len(audio16) / WHISPER_SR)
 
-    def refine(self, audio16, expect=None, strict=True, quick_lang="", quick_text=""):
-        """Second-listen interface, like Qwen3GpuASR.refine. This version can't be told which language
+    def refine(self, audio16, expect=None, strict=True):
+        """Second-listen interface: (text, language code). This version can't be told which language
         to expect or say which one it heard, so the caller checks the writing instead."""
         return self.transcribe(audio16), ""
 
@@ -1485,10 +1485,11 @@ def wav_base64(audio16):
 
 class Qwen3GpuASR:
     """Qwen3-ASR on the graphics card (run by llama.cpp, like the translator). Valorant and most competitive
-    games are held back by the processor, not the graphics card, so in Game mode this is the only speech
-    recognizer: all the heavy listening happens on the GPU and the processor is left to the game."""
+    games are held back by the processor, not the graphics card, so this is the only speech recognizer
+    when the graphics card can run it: all the listening happens on the GPU and the processor is left
+    to the game."""
     kind = "qwen3gpu"
-    name = "Qwen3-ASR (GPU)"
+    name = "Qwen3-ASR"
     device = "cuda"
     live_step = 0.4
     refiner = None
@@ -1506,19 +1507,13 @@ class Qwen3GpuASR:
     # least 100 times surer of it than of every expected language (log-odds difference)
     NEW_LANGUAGE_MARGIN = 4.6
 
-    # When the quick first listen heard English and Qwen3-ASR heard something else, English wins
-    # unless Qwen3-ASR is at least 10 times surer of its own language (log-odds difference)
-    ENGLISH_MARGIN = 2.3
-
-    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quick_lang="", quick_text=""):
+    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quiet=False):
         """(text, language code) - text is '' for no speech, noise or an untrustworthy result.
         expect: the languages the speech should be in (None = any). Speech heard as another one
         (Mandarin taken for Cantonese or Japanese, say) is listened to again, told which expected
         language to write: always when strict (a Spoken language was picked), and on auto-detect
         unless Qwen3-ASR is far surer of the language it heard, i.e. a new language really is spoken.
-        quick_lang, quick_text: what the quick first listen (SenseVoice) heard. Accented English is the
-        one thing Qwen3-ASR often hears as another language ("nice" written as 没事), so when SenseVoice
-        heard English and Qwen3-ASR isn't sure of its own language, SenseVoice's English is kept."""
+        quiet: live text, heard again every moment while someone talks - not worth a line in the log."""
         audio16 = audio16[:WHISPER_SR * 30]
         seconds = len(audio16) / WHISPER_SR
         max_tokens = int(min(400, 40 + 12 * seconds))
@@ -1535,13 +1530,9 @@ class Qwen3GpuASR:
                     # the reply starts the way Qwen3-ASR's own "language=" option makes it start
                     reply = self._ask(messages + [{"role": "assistant",
                                                    "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
-                    log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
+                    if not quiet:
+                        log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
                     text, lang = plain_asr_text(reply), redo
-            if (quick_lang == "en" and quick_text and text and lang and lang != "en"
-                    and (not strict or not expect or "en" in expect) and self._maybe_english(messages, lang)):
-                log(f"  heard as {LANG_NAME.get(lang, lang)} ({text!r}), but the quick listen heard English"
-                    " and that's nearly as likely: keeping the quick version")
-                text, lang = quick_text, "en"
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1557,18 +1548,6 @@ class Qwen3GpuASR:
     @staticmethod
     def _ask(messages, max_tokens, **kw):
         return ASR_HOST.chat(ASR_MODEL, messages, max_tokens=max_tokens, temperature=0.0, timeout=30, **kw)
-
-    def _maybe_english(self, messages, heard):
-        """Is English close behind the language Qwen3-ASR heard (within 10 times as likely)?"""
-        try:
-            res = self._ask(messages + [{"role": "assistant", "content": "language"}], 1,
-                            extra={"logprobs": True, "top_logprobs": 20}, full=True)
-            top = res["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
-        except Exception as e:
-            log("Qwen3-ASR's language odds unavailable:", e)
-            return False
-        english = name_odds(top, "en")
-        return english is not None and max(t["logprob"] for t in top) - english <= self.ENGLISH_MARGIN
 
     def _recheck(self, messages, expect, strict, heard):
         """The expected language to listen again as, or None to keep what was heard. Decided by
@@ -1601,14 +1580,10 @@ class Qwen3GpuASR:
         return None if sure - odds[best] >= self.NEW_LANGUAGE_MARGIN else best
 
     def transcribe(self, audio16, language="", final=True, expect=None, strict=True):
-        """Speech-model interface (Game mode: the only recognizer). Returns (text, language code)."""
-        text, lang = self.listen(audio16, expect, strict)
+        """Speech-model interface. final=False is live text for a line that's still being spoken.
+        Returns (text, language code)."""
+        text, lang = self.listen(audio16, expect, strict, quiet=not final)
         return text, lang or text_language(text, "en")
-
-    def refine(self, audio16, expect=None, strict=True, quick_lang="", quick_text=""):
-        """Second-listen interface (outside Game mode, after SenseVoice's quick version):
-        (text, language code). quick_lang, quick_text: the quick version."""
-        return self.listen(audio16, expect, strict, quick_lang=quick_lang, quick_text=quick_text)
 
 
 class SpeechGate:
@@ -1738,18 +1713,18 @@ def load_asr(engine, device, status, game_mode=True, words=()):
         except Exception as e:
             log("Qwen3-ASR on the GPU unavailable, using the CPU version:", traceback.format_exc())
             status(f"Qwen3-ASR couldn't use the GPU ({str(e)[:60]}) - using the CPU")
-    if gpu is None:
-        ASR_HOST.stop()  # not needed (CPU chosen, other engine, or it failed): free its video memory
-    elif game_mode:
-        # Game mode: one recognizer, entirely on the GPU. SenseVoice isn't loaded at all, so the
-        # processor - what Valorant and most competitive games are short of - is left to the game.
+    if gpu is not None:
+        # One recognizer, entirely on the GPU, and every caption is its version from the first time
+        # it shows. (SenseVoice used to write a quick version first, which Qwen3-ASR then rewrote two
+        # lines out of three: it listens in well under a tenth of a second, so there's nothing to
+        # wait for.) SenseVoice isn't loaded at all, so the processor - what Valorant and most
+        # competitive games are short of - is left to the game. Outside Game mode it also writes
+        # the live text while someone is still talking.
         return gpu
+    ASR_HOST.stop()  # not needed (CPU chosen, other engine, or it failed): free its video memory
     if engine in ("sensevoice", "qwen3"):
         asr = SenseVoiceASR(status, game_mode, device)
-        if gpu is not None:
-            asr.refiner = gpu
-            asr.name = "SenseVoice + Qwen3-ASR (GPU)"
-        elif engine == "qwen3":
+        if engine == "qwen3":
             try:
                 asr.refiner = Qwen3Refiner(status, game_mode, words)
                 asr.name = "Qwen3-ASR + SenseVoice"
@@ -2583,8 +2558,7 @@ class Listener(threading.Thread):
                 else:
                     t0 = time.monotonic()
                     expect, strict = self.expected()
-                    text, heard = self.asr.refiner.refine(audio16, expect, strict,
-                                                          quick_lang=det if quick else "", quick_text=quick)
+                    text, heard = self.asr.refiner.refine(audio16, expect, strict)
                     log(f"  second listen ({(time.monotonic() - t0) * 1000:.0f} ms): {text!r}  (quick: {quick!r})")
                     if strict and text and not fits_language(text, heard or det, expect[0]):
                         log("  second listen is in a language that wasn't picked: keeping the quick version")
@@ -2747,8 +2721,10 @@ class Listener(threading.Thread):
             now = time.monotonic()
             if now - last_run < self.asr.live_step or not self.fast_pass_ok():
                 continue
-            last_run = now
             text, det = self._transcribe(to16k([ch for ch, _ in chunks]), False)
+            # a graphics card that takes a while over each listen writes the live text less often,
+            # so the end of the line is never kept waiting behind it
+            last_run = now + max(0.0, 2 * (time.monotonic() - now) - self.asr.live_step)
             if text and self._quick_ok(text, det):
                 lang, to = self._classify(text, det)
                 if self.cfg.get("hide_english") and to is None:
@@ -5030,7 +5006,7 @@ class App:
         save_settings(self.cfg)
         self.apply_game_mode()
         if self.cfg["engine"] in ("sensevoice", "qwen3"):
-            self.load_asr()  # Game mode uses Qwen3-ASR alone on the GPU; otherwise SenseVoice adds live text
+            self.load_asr()  # speech on the processor uses fewer of its cores in Game mode
 
     def set_locked(self, locked):
         """Locked = can't be dragged or resized, and clicks go straight through to the game."""
@@ -5188,7 +5164,7 @@ def prepare():
     keys = [ASR_MODEL] + ([cfg["translator"]] if cfg["translator"] != "off" else [])
     for key in keys:
         ensure_model(key, say)
-    ensure_sensevoice(say)  # small: live text outside Game mode
+    ensure_sensevoice(say)  # small: the stand-in if the graphics card can't run Qwen3-ASR
     say("AI models downloaded.")
 
     try:
