@@ -11,25 +11,16 @@ if not defined PY call :getpython
 if not defined PY goto :nopython
 echo        Using %PY%
 
-rem First install only: pick the translator, the biggest download
-set "TRARG="
-if exist settings.json goto :picked
-echo.
-echo  Which translator do you want? You can switch later in the app.
-echo    1 = Best quality         Qwen3 14B - 9 GB download, for graphics cards with 12 GB or more
-echo    2 = Smaller and faster   Qwen3 8B  - 5 GB download, for graphics cards with 8 GB or more
-choice /c 12 /n /t 60 /d 1 /m "  Press 1 or 2: "
-if errorlevel 2 (set "TRARG=--translator qwen3-8b") else (set "TRARG=--translator qwen3-14b")
-:picked
 echo.
 echo  [2/4] Installing packages (can take a few minutes)...
 "%PY%" -m pip install --disable-pip-version-check -q --upgrade -r requirements.txt || goto :fail
 call :whispergpu
 echo.
 echo  [3/4] Downloading and testing the AI engine and models...
-echo        (first time: about 11 GB, or 7 GB with the smaller translator. If it gets
-echo         interrupted, just run this setup again and it carries on where it stopped.)
-"%PY%" livesubs.pyw --prepare %TRARG% || goto :fail
+echo        (first time: about 11 GB, or 7 GB on graphics cards with 12 GB or less, which get
+echo         the smaller translator. If it gets interrupted, just run this setup again and it
+echo         carries on where it stopped.)
+"%PY%" livesubs.pyw --prepare || goto :fail
 echo.
 echo  [4/4] Creating Desktop and Start menu shortcuts...
 "%PY%" livesubs.pyw --install-shortcuts || goto :fail

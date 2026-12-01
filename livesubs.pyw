@@ -61,11 +61,73 @@ ENGINES = {
     "Whisper small (all languages, light)": "whisper-small",
 }
 DEVICES = {"Auto": "auto", "GPU": "cuda", "CPU": "cpu"}
-TRANSLATORS = {
-    "Qwen3 14B (best)": "qwen3-14b",
-    "Qwen3 8B (faster, smaller download)": "qwen3-8b",
-    "Off": "off",
-}
+# The translator is picked for the graphics card: Qwen3 14B needs more than 12 GB of video memory,
+# smaller cards get Qwen3 8B. The only choice left is on or off.
+BIG_CARD_GB = 12.5
+_VRAM_GB = None
+
+
+def gpu_memory_gb():
+    """The biggest graphics card's video memory in GB, or 0 if it can't be told."""
+    global _VRAM_GB
+    if _VRAM_GB is not None:
+        return _VRAM_GB
+    best = 0.0
+    try:  # NVIDIA: the driver's own tool
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=0x08000000 if sys.platform == "win32" else 0)  # no console window
+        best = max([int(x) / 1024 for x in out.stdout.split() if x.isdigit()] or [0])
+    except Exception:
+        pass
+    if not best and sys.platform == "win32":  # any card: what Windows noted when its driver was installed
+        try:
+            import winreg
+
+            cls = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls) as k:
+                for i in range(winreg.QueryInfoKey(k)[0]):
+                    try:
+                        with winreg.OpenKey(k, winreg.EnumKey(k, i)) as card:
+                            size, _ = winreg.QueryValueEx(card, "HardwareInformation.qwMemorySize")
+                        best = max(best, int(size) / 2 ** 30)
+                    except (OSError, ValueError, TypeError):
+                        pass
+        except OSError:
+            pass
+    _VRAM_GB = round(best, 1)
+    return _VRAM_GB
+
+
+def best_translator(cfg=None):
+    """Qwen3 14B on graphics cards with more than 12 GB of video memory, Qwen3 8B on smaller ones. If the
+    card can't be told this time, the size found before; failing that, whichever is downloaded."""
+    gb = gpu_memory_gb() or (cfg or {}).get("vram_gb") or 0
+    if gb:
+        return "qwen3-14b" if gb > BIG_CARD_GB else "qwen3-8b"
+    return next((k for k in ("qwen3-14b", "qwen3-8b") if model_ready(k)), "qwen3-8b")
+
+
+def translator_choices(cfg=None):
+    """What the Translator list shows: the translator for this graphics card, or off."""
+    best = best_translator(cfg)
+    return {LLM_MODELS[best]["label"]: best, "Off": "off"}
+
+
+def tidy_translators(cfg):
+    """Deletes a half-finished download of the translator this graphics card doesn't use (it would never
+    be finished). A translator that's fully downloaded is left alone."""
+    if not gpu_memory_gb():
+        return
+    for key in ("qwen3-14b", "qwen3-8b"):
+        part = os.path.join(MODELS_DIR, LLM_MODELS[key]["file"] + ".part")
+        if key != best_translator(cfg) and os.path.exists(part):
+            try:
+                os.remove(part)
+                log(f"Deleted the unfinished {LLM_MODELS[key]['label']} download (not used on this graphics card)")
+            except OSError:
+                pass
+
 SHOW_MODES = {"Original + translation": "both", "Translation only": "english", "Original only": "original"}
 
 # What the captions are translated into. (Scripts Tk can't lay out properly, like Arabic, are left out.)
@@ -197,7 +259,7 @@ JUNK = {
 }
 
 DEFAULTS = {
-    "engine": "qwen3", "device": "auto", "translator": "qwen3-14b",
+    "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
     "topic": "", "words": "", "hide_english": False, "asr_v": 2,
     "language": "", "show": "both", "audio_device": "", "app_mode": "all", "apps": [],
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
@@ -442,10 +504,10 @@ def load_settings():
         pass
     if cfg["engine"] not in ENGINES.values():
         cfg["engine"] = DEFAULTS["engine"]
-    if cfg["translator"] == "qwen3-vl-8b":  # no longer offered as a translator: the closest choice
-        cfg["translator"] = "qwen3-8b"
-    if cfg["translator"] not in TRANSLATORS.values():
-        cfg["translator"] = DEFAULTS["translator"]
+    if gpu_memory_gb():
+        cfg["vram_gb"] = gpu_memory_gb()  # remembered, in case it can't be told another time
+    if cfg["translator"] != "off":  # on: whichever translator suits this graphics card
+        cfg["translator"] = best_translator(cfg)
     if cfg.get("target") not in dict(TARGETS).values():
         cfg["target"] = "en"
     heard = cfg.get("usual_languages")
@@ -2251,7 +2313,7 @@ class Translator(threading.Thread):
             return None
         try:
             if not model_ready(model):
-                ensure_model(model, status)  # e.g. picked "Qwen3 8B" for the first time
+                ensure_model(model, status)  # e.g. moved to a different graphics card
             HOST.use(model, status)
             self.translate_text("你好", "zh", [])  # warm-up
             self.ready_model, self.error = model, None
@@ -3647,8 +3709,9 @@ def loaded_model(cfg):
         return HOST.key
     if cfg["translator"] != "off":
         return cfg["translator"]
-    # captions aren't being translated: use any model that's already downloaded, else the small one
-    return next((k for k in ("qwen3-8b", "qwen3-14b", VISION_MODEL) if model_ready(k)), "qwen3-8b")
+    # captions aren't being translated: use any model that's already downloaded, else the one for this card
+    best = best_translator(cfg)
+    return next((k for k in (best, "qwen3-14b", "qwen3-8b", VISION_MODEL) if model_ready(k)), best)
 
 
 def translate_screen_text(texts, cfg, job, status=log, model=VISION_MODEL):
@@ -4353,6 +4416,7 @@ class App:
 
         self.tk, self.ttk = tk, ttk
         self.cfg = load_settings()
+        tidy_translators(self.cfg)
         HEARD_LANGUAGES.extend(self.cfg["usual_languages"])
         self.q = queue.Queue()
         self.asr = None
@@ -4446,8 +4510,9 @@ class App:
 
         # Translator
         row(4, "Translator")
-        self.tr_cb = ttk.Combobox(f, values=list(TRANSLATORS), state="readonly")
-        self.tr_cb.set({v: k for k, v in TRANSLATORS.items()}.get(c["translator"], "Qwen3 14B (best)"))
+        choices = translator_choices(c)
+        self.tr_cb = ttk.Combobox(f, values=list(choices), state="readonly")
+        self.tr_cb.set({v: k for k, v in choices.items()}.get(c["translator"], next(iter(choices))))
         self.tr_cb.grid(row=4, column=1, sticky="ew")
         self.tr_cb.bind("<<ComboboxSelected>>", lambda e: self.translator_changed())
 
@@ -4869,7 +4934,7 @@ class App:
         self.load_asr()
 
     def translator_changed(self):
-        self.cfg["translator"] = TRANSLATORS[self.tr_cb.get()]
+        self.cfg["translator"] = translator_choices(self.cfg)[self.tr_cb.get()]
         save_settings(self.cfg)
         self.load_translator()
 
@@ -5110,11 +5175,12 @@ def prepare():
     def say(s):
         print("       " + s, flush=True)
 
-    if "--translator" in sys.argv:  # picked in the installer on a first install
-        choice = sys.argv[sys.argv.index("--translator") + 1]
-        if choice in TRANSLATORS.values():
-            cfg["translator"] = choice
-            save_settings(cfg)
+    save_settings(cfg)  # (the translator for this graphics card, picked when the settings were loaded)
+    tidy_translators(cfg)
+    gb = gpu_memory_gb()
+    if cfg["translator"] != "off":
+        say(f"Translator: {LLM_MODELS[cfg['translator']]['label']}"
+            + (f" (graphics card with {gb:.0f} GB of video memory)" if gb else ""))
     ensure_llama_builds(say)
     say("AI engine downloaded.")
     # Only what the default setup uses. Qwen3-VL (screenshots without the text reader) and the CPU copy of
