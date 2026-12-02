@@ -4,4 +4,6 @@
 *.py  text eol=lf
 *.md  text eol=lf
 *.txt text eol=lf
+*.cs  text eol=lf
 *.ico binary
+*.exe binary

@@ -33,11 +33,14 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 
 ## Install
 
-1. Download this repository (green **Code** button → **Download ZIP**) and unzip it.
-2. Double-click **Install LiveSubs.bat**. It sets everything up, including Python if you don't have it, and
-   downloads the AI models that suit your graphics card. If it's interrupted, run it again and it continues
-   where it stopped.
+1. Download **[LiveSubs.exe](https://github.com/ssw236/LiveSubs/raw/main/LiveSubs.exe)** and run it.
+2. Press Enter to use the folder it suggests, or type a different one. It downloads LiveSubs and sets
+   everything up, including Python if you don't have it, and downloads the AI models that suit your
+   graphics card. If it's interrupted, run it again and it continues where it stopped.
 3. Open **LiveSubs** from the Desktop shortcut.
+
+LiveSubs.exe is new and isn't signed, so Windows may show a "Windows protected your PC" box. Click
+**More info**, then **Run anyway**.
 
 ## Update
 
@@ -45,8 +48,8 @@ Double-click **Update LiveSubs.bat** in your LiveSubs folder, then close LiveSub
 downloads the newest version and replaces only the program's own files. Your AI models, settings and chat
 logs stay exactly as they are.
 
-If your folder has no *Update LiveSubs.bat* (it was added later), download the ZIP once more and copy its
-files into your LiveSubs folder, replacing the old ones.
+If your folder has no *Update LiveSubs.bat* (it was added later), download **LiveSubs.exe**, put it in your
+LiveSubs folder and run it there. It updates that folder and keeps your models, settings and chat logs.
 
 ## Using it
 
