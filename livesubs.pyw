@@ -61,11 +61,73 @@ ENGINES = {
     "Whisper small (all languages, light)": "whisper-small",
 }
 DEVICES = {"Auto": "auto", "GPU": "cuda", "CPU": "cpu"}
-TRANSLATORS = {
-    "Qwen3 14B (best)": "qwen3-14b",
-    "Qwen3 8B (faster, smaller download)": "qwen3-8b",
-    "Off": "off",
-}
+# The translator is picked for the graphics card: Qwen3 14B needs more than 12 GB of video memory,
+# smaller cards get Qwen3 8B. The only choice left is on or off.
+BIG_CARD_GB = 12.5
+_VRAM_GB = None
+
+
+def gpu_memory_gb():
+    """The biggest graphics card's video memory in GB, or 0 if it can't be told."""
+    global _VRAM_GB
+    if _VRAM_GB is not None:
+        return _VRAM_GB
+    best = 0.0
+    try:  # NVIDIA: the driver's own tool
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=0x08000000 if sys.platform == "win32" else 0)  # no console window
+        best = max([int(x) / 1024 for x in out.stdout.split() if x.isdigit()] or [0])
+    except Exception:
+        pass
+    if not best and sys.platform == "win32":  # any card: what Windows noted when its driver was installed
+        try:
+            import winreg
+
+            cls = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls) as k:
+                for i in range(winreg.QueryInfoKey(k)[0]):
+                    try:
+                        with winreg.OpenKey(k, winreg.EnumKey(k, i)) as card:
+                            size, _ = winreg.QueryValueEx(card, "HardwareInformation.qwMemorySize")
+                        best = max(best, int(size) / 2 ** 30)
+                    except (OSError, ValueError, TypeError):
+                        pass
+        except OSError:
+            pass
+    _VRAM_GB = round(best, 1)
+    return _VRAM_GB
+
+
+def best_translator(cfg=None):
+    """Qwen3 14B on graphics cards with more than 12 GB of video memory, Qwen3 8B on smaller ones. If the
+    card can't be told this time, the size found before; failing that, whichever is downloaded."""
+    gb = gpu_memory_gb() or (cfg or {}).get("vram_gb") or 0
+    if gb:
+        return "qwen3-14b" if gb > BIG_CARD_GB else "qwen3-8b"
+    return next((k for k in ("qwen3-14b", "qwen3-8b") if model_ready(k)), "qwen3-8b")
+
+
+def translator_choices(cfg=None):
+    """What the Translator list shows: the translator for this graphics card, or off."""
+    best = best_translator(cfg)
+    return {LLM_MODELS[best]["label"]: best, "Off": "off"}
+
+
+def tidy_translators(cfg):
+    """Deletes a half-finished download of the translator this graphics card doesn't use (it would never
+    be finished). A translator that's fully downloaded is left alone."""
+    if not gpu_memory_gb():
+        return
+    for key in ("qwen3-14b", "qwen3-8b"):
+        part = os.path.join(MODELS_DIR, LLM_MODELS[key]["file"] + ".part")
+        if key != best_translator(cfg) and os.path.exists(part):
+            try:
+                os.remove(part)
+                log(f"Deleted the unfinished {LLM_MODELS[key]['label']} download (not used on this graphics card)")
+            except OSError:
+                pass
+
 SHOW_MODES = {"Original + translation": "both", "Translation only": "english", "Original only": "original"}
 
 # What the captions are translated into. (Scripts Tk can't lay out properly, like Arabic, are left out.)
@@ -197,7 +259,7 @@ JUNK = {
 }
 
 DEFAULTS = {
-    "engine": "qwen3", "device": "auto", "translator": "qwen3-14b",
+    "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
     "topic": "", "words": "", "hide_english": False, "asr_v": 2,
     "language": "", "show": "both", "audio_device": "", "app_mode": "all", "apps": [],
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
@@ -442,10 +504,10 @@ def load_settings():
         pass
     if cfg["engine"] not in ENGINES.values():
         cfg["engine"] = DEFAULTS["engine"]
-    if cfg["translator"] == "qwen3-vl-8b":  # no longer offered as a translator: the closest choice
-        cfg["translator"] = "qwen3-8b"
-    if cfg["translator"] not in TRANSLATORS.values():
-        cfg["translator"] = DEFAULTS["translator"]
+    if gpu_memory_gb():
+        cfg["vram_gb"] = gpu_memory_gb()  # remembered, in case it can't be told another time
+    if cfg["translator"] != "off":  # on: whichever translator suits this graphics card
+        cfg["translator"] = best_translator(cfg)
     if cfg.get("target") not in dict(TARGETS).values():
         cfg["target"] = "en"
     heard = cfg.get("usual_languages")
@@ -725,17 +787,66 @@ def _com_init():
         pass  # already initialised on this thread
 
 
+_PROC_FACTS = {}  # pid -> (start time, exe name, parent pids): none of these change while a program runs
+
+
+def _proc_facts(pid, parents=False):
+    """(exe name, parent pids) of a running program, or None if it's gone. Remembered per program:
+    looking up one program's parents takes Windows a list of every program running (about 5 ms each),
+    and this is asked every 2 seconds for as long as LiveSubs listens to chosen apps."""
+    import psutil
+
+    try:
+        p = psutil.Process(pid)
+        started = p.create_time()
+        hit = _PROC_FACTS.get(pid)
+        if not hit or hit[0] != started:  # a new program (Windows reuses process numbers)
+            hit = (started, p.name(), None)
+        if parents and hit[2] is None:
+            hit = (started, hit[1], frozenset(q.pid for q in p.parents()))
+        _PROC_FACTS[pid] = hit
+        return hit[1], hit[2] or frozenset()
+    except Exception:
+        _PROC_FACTS.pop(pid, None)
+        return None
+
+
+def _session_pids():
+    """Process numbers of the apps with an audio session on the default output, asked of Windows
+    directly. (pycaw's own helper first reads every property of the sound device, about 17 ms a time.)"""
+    import comtypes
+    from pycaw.constants import CLSID_MMDeviceEnumerator
+    from pycaw.pycaw import EDataFlow, ERole, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator
+
+    devices = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator,
+                                        comtypes.CLSCTX_INPROC_SERVER)
+    speakers = devices.GetDefaultAudioEndpoint(EDataFlow.eRender.value, ERole.eMultimedia.value)
+    manager = speakers.Activate(IAudioSessionManager2._iid_, comtypes.CLSCTX_ALL, None)
+    sessions = manager.QueryInterface(IAudioSessionManager2).GetSessionEnumerator()
+    pids = set()
+    for i in range(sessions.GetCount()):
+        ctl = sessions.GetSession(i)
+        if ctl is not None:
+            pids.add(ctl.QueryInterface(IAudioSessionControl2).GetProcessId())
+    pids.discard(0)  # Windows' own system sounds
+    return pids
+
+
 def audio_sessions():
     """{pid: exe name} for every app with an audio session on the default output."""
-    from pycaw.pycaw import AudioUtilities
+    try:
+        pids = _session_pids()
+    except Exception:  # (a pycaw that's laid out differently: its slower helper does the same job)
+        from pycaw.pycaw import AudioUtilities
 
+        pids = {s.ProcessId for s in AudioUtilities.GetAllSessions() if s.ProcessId}
     out = {}
-    for s in AudioUtilities.GetAllSessions():
-        try:
-            if s.ProcessId and s.Process:
-                out[s.ProcessId] = s.Process.name()
-        except Exception:
-            pass
+    for pid in pids:
+        facts = _proc_facts(pid)
+        if facts:
+            out[pid] = facts[0]
+    for pid in set(_PROC_FACTS) - pids:  # programs that have stopped playing sound or closed
+        _PROC_FACTS.pop(pid, None)
     return out
 
 
@@ -976,19 +1087,14 @@ class AppMixCapture:
         threading.Thread(target=self._mix, daemon=True).start()
 
     def _wanted(self, sessions):
-        import psutil
-
         me = os.getpid()
         pids = {pid for pid, name in sessions.items()
                 if pid != me and ((_app_key(name) in self.apps) == (self.mode == "include"))}
         # an app's helper processes are captured with their parent - don't record them twice
         out = {}
         for pid in pids:
-            try:
-                parents = {p.pid for p in psutil.Process(pid).parents()}
-            except Exception:
-                parents = set()
-            if not parents & pids:
+            facts = _proc_facts(pid, parents=True)
+            if not (facts and facts[1] & pids):
                 out[pid] = sessions[pid]
         return out
 
@@ -1337,8 +1443,8 @@ class Qwen3Refiner:
             text = (s.result.text or "").strip()
         return trusted_asr_text(text, len(audio16) / WHISPER_SR)
 
-    def refine(self, audio16, expect=None, strict=True, quick_lang="", quick_text=""):
-        """Second-listen interface, like Qwen3GpuASR.refine. This version can't be told which language
+    def refine(self, audio16, expect=None, strict=True):
+        """Second-listen interface: (text, language code). This version can't be told which language
         to expect or say which one it heard, so the caller checks the writing instead."""
         return self.transcribe(audio16), ""
 
@@ -1423,10 +1529,11 @@ def wav_base64(audio16):
 
 class Qwen3GpuASR:
     """Qwen3-ASR on the graphics card (run by llama.cpp, like the translator). Valorant and most competitive
-    games are held back by the processor, not the graphics card, so in Game mode this is the only speech
-    recognizer: all the heavy listening happens on the GPU and the processor is left to the game."""
+    games are held back by the processor, not the graphics card, so this is the only speech recognizer
+    when the graphics card can run it: all the listening happens on the GPU and the processor is left
+    to the game."""
     kind = "qwen3gpu"
-    name = "Qwen3-ASR (GPU)"
+    name = "Qwen3-ASR"
     device = "cuda"
     live_step = 0.4
     refiner = None
@@ -1444,19 +1551,13 @@ class Qwen3GpuASR:
     # least 100 times surer of it than of every expected language (log-odds difference)
     NEW_LANGUAGE_MARGIN = 4.6
 
-    # When the quick first listen heard English and Qwen3-ASR heard something else, English wins
-    # unless Qwen3-ASR is at least 10 times surer of its own language (log-odds difference)
-    ENGLISH_MARGIN = 2.3
-
-    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quick_lang="", quick_text=""):
+    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quiet=False):
         """(text, language code) - text is '' for no speech, noise or an untrustworthy result.
         expect: the languages the speech should be in (None = any). Speech heard as another one
         (Mandarin taken for Cantonese or Japanese, say) is listened to again, told which expected
         language to write: always when strict (a Spoken language was picked), and on auto-detect
         unless Qwen3-ASR is far surer of the language it heard, i.e. a new language really is spoken.
-        quick_lang, quick_text: what the quick first listen (SenseVoice) heard. Accented English is the
-        one thing Qwen3-ASR often hears as another language ("nice" written as 没事), so when SenseVoice
-        heard English and Qwen3-ASR isn't sure of its own language, SenseVoice's English is kept."""
+        quiet: live text, heard again every moment while someone talks - not worth a line in the log."""
         audio16 = audio16[:WHISPER_SR * 30]
         seconds = len(audio16) / WHISPER_SR
         max_tokens = int(min(400, 40 + 12 * seconds))
@@ -1473,13 +1574,9 @@ class Qwen3GpuASR:
                     # the reply starts the way Qwen3-ASR's own "language=" option makes it start
                     reply = self._ask(messages + [{"role": "assistant",
                                                    "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
-                    log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
+                    if not quiet:
+                        log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
                     text, lang = plain_asr_text(reply), redo
-            if (quick_lang == "en" and quick_text and text and lang and lang != "en"
-                    and (not strict or not expect or "en" in expect) and self._maybe_english(messages, lang)):
-                log(f"  heard as {LANG_NAME.get(lang, lang)} ({text!r}), but the quick listen heard English"
-                    " and that's nearly as likely: keeping the quick version")
-                text, lang = quick_text, "en"
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1495,18 +1592,6 @@ class Qwen3GpuASR:
     @staticmethod
     def _ask(messages, max_tokens, **kw):
         return ASR_HOST.chat(ASR_MODEL, messages, max_tokens=max_tokens, temperature=0.0, timeout=30, **kw)
-
-    def _maybe_english(self, messages, heard):
-        """Is English close behind the language Qwen3-ASR heard (within 10 times as likely)?"""
-        try:
-            res = self._ask(messages + [{"role": "assistant", "content": "language"}], 1,
-                            extra={"logprobs": True, "top_logprobs": 20}, full=True)
-            top = res["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
-        except Exception as e:
-            log("Qwen3-ASR's language odds unavailable:", e)
-            return False
-        english = name_odds(top, "en")
-        return english is not None and max(t["logprob"] for t in top) - english <= self.ENGLISH_MARGIN
 
     def _recheck(self, messages, expect, strict, heard):
         """The expected language to listen again as, or None to keep what was heard. Decided by
@@ -1539,14 +1624,10 @@ class Qwen3GpuASR:
         return None if sure - odds[best] >= self.NEW_LANGUAGE_MARGIN else best
 
     def transcribe(self, audio16, language="", final=True, expect=None, strict=True):
-        """Speech-model interface (Game mode: the only recognizer). Returns (text, language code)."""
-        text, lang = self.listen(audio16, expect, strict)
+        """Speech-model interface. final=False is live text for a line that's still being spoken.
+        Returns (text, language code)."""
+        text, lang = self.listen(audio16, expect, strict, quiet=not final)
         return text, lang or text_language(text, "en")
-
-    def refine(self, audio16, expect=None, strict=True, quick_lang="", quick_text=""):
-        """Second-listen interface (outside Game mode, after SenseVoice's quick version):
-        (text, language code). quick_lang, quick_text: the quick version."""
-        return self.listen(audio16, expect, strict, quick_lang=quick_lang, quick_text=quick_text)
 
 
 class SpeechGate:
@@ -1676,18 +1757,18 @@ def load_asr(engine, device, status, game_mode=True, words=()):
         except Exception as e:
             log("Qwen3-ASR on the GPU unavailable, using the CPU version:", traceback.format_exc())
             status(f"Qwen3-ASR couldn't use the GPU ({str(e)[:60]}) - using the CPU")
-    if gpu is None:
-        ASR_HOST.stop()  # not needed (CPU chosen, other engine, or it failed): free its video memory
-    elif game_mode:
-        # Game mode: one recognizer, entirely on the GPU. SenseVoice isn't loaded at all, so the
-        # processor - what Valorant and most competitive games are short of - is left to the game.
+    if gpu is not None:
+        # One recognizer, entirely on the GPU, and every caption is its version from the first time
+        # it shows. (SenseVoice used to write a quick version first, which Qwen3-ASR then rewrote two
+        # lines out of three: it listens in well under a tenth of a second, so there's nothing to
+        # wait for.) SenseVoice isn't loaded at all, so the processor - what Valorant and most
+        # competitive games are short of - is left to the game. Outside Game mode it also writes
+        # the live text while someone is still talking.
         return gpu
+    ASR_HOST.stop()  # not needed (CPU chosen, other engine, or it failed): free its video memory
     if engine in ("sensevoice", "qwen3"):
         asr = SenseVoiceASR(status, game_mode, device)
-        if gpu is not None:
-            asr.refiner = gpu
-            asr.name = "SenseVoice + Qwen3-ASR (GPU)"
-        elif engine == "qwen3":
+        if engine == "qwen3":
             try:
                 asr.refiner = Qwen3Refiner(status, game_mode, words)
                 asr.name = "Qwen3-ASR + SenseVoice"
@@ -1964,7 +2045,8 @@ class LlamaHost:
         self.backend = None  # remembered once one works
         self.lock = threading.RLock()
         self.game_mode = True
-        self.lean = True  # thread-saving options; turned off automatically if this engine build rejects them
+        self.loaded = False  # the engine has its model on the graphics card and is answering
+        self.lean = True  # thread- and memory-saving options; turned off automatically if this engine build rejects them
 
     def running(self, key=None):
         return self.proc is not None and self.proc.poll() is None and (key is None or key == self.key)
@@ -1996,7 +2078,7 @@ class LlamaHost:
                     except Exception as first:
                         if not self.lean or not self._rejected_option():
                             raise
-                        log(f"Engine didn't accept the thread options ({first}); retrying without them")
+                        log(f"Engine didn't accept the thread and memory options ({first}); retrying without them")
                         self.stop()
                         self.lean = False
                         self._start(exe, device, key)
@@ -2028,18 +2110,22 @@ class LlamaHost:
             # everything runs on the GPU, so the CPU side only needs a couple of threads,
             # and --poll 0 stops them spinning at 100% while waiting
             args += ["-t", "2", "-tb", "2", "--poll", "0"]
+            # Ordinary memory (RAM), which a game needs too. The engine keeps old requests to answer
+            # repeats faster - up to 8 GB each for speech and translation - but every line here is new,
+            # so that was 8 GB of RAM for nothing. And once the model is on the graphics card, its
+            # file doesn't need to stay in RAM as well.
+            args += ["--cache-ram", "0", "--load-mode", "none"]
         logf = open_log(LLM_LOG, binary=True)
         logf.write(f"\n===== {time.ctime()} {' '.join(args)}\n".encode())
         logf.flush()
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
         if sys.platform == "win32" and self.game_mode:
             flags |= BELOW_NORMAL
+        self.loaded = False
         self.proc = subprocess.Popen(args, cwd=os.path.dirname(exe), stdout=logf, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, creationflags=flags)
         logf.close()
         _kill_with_us(self.proc)
-        if self.game_mode:
-            set_gpu_priority(self.proc, True)
         self.port, self.key = port, key
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
@@ -2048,6 +2134,11 @@ class LlamaHost:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                     if r.status == 200:
+                        # Only now: Windows refuses to set a program's GPU priority until the
+                        # program has started using the graphics card.
+                        self.loaded = True
+                        if self.game_mode:
+                            set_gpu_priority(self.proc, True)
                         return
             except Exception:
                 pass  # 503 while the model is still loading
@@ -2068,7 +2159,8 @@ class LlamaHost:
         self.game_mode = on
         if self.running():
             set_priority(self.proc.pid, on)
-            set_gpu_priority(self.proc, on)
+            if self.loaded:  # (an engine that's still loading gets it when it's ready)
+                set_gpu_priority(self.proc, on)
 
     def chat(self, key, messages, max_tokens=300, temperature=0.2, timeout=60, status=log, on_text=None,
              extra=None, full=False):
@@ -2251,7 +2343,7 @@ class Translator(threading.Thread):
             return None
         try:
             if not model_ready(model):
-                ensure_model(model, status)  # e.g. picked "Qwen3 8B" for the first time
+                ensure_model(model, status)  # e.g. moved to a different graphics card
             HOST.use(model, status)
             self.translate_text("你好", "zh", [])  # warm-up
             self.ready_model, self.error = model, None
@@ -2521,8 +2613,7 @@ class Listener(threading.Thread):
                 else:
                     t0 = time.monotonic()
                     expect, strict = self.expected()
-                    text, heard = self.asr.refiner.refine(audio16, expect, strict,
-                                                          quick_lang=det if quick else "", quick_text=quick)
+                    text, heard = self.asr.refiner.refine(audio16, expect, strict)
                     log(f"  second listen ({(time.monotonic() - t0) * 1000:.0f} ms): {text!r}  (quick: {quick!r})")
                     if strict and text and not fits_language(text, heard or det, expect[0]):
                         log("  second listen is in a language that wasn't picked: keeping the quick version")
@@ -2685,8 +2776,10 @@ class Listener(threading.Thread):
             now = time.monotonic()
             if now - last_run < self.asr.live_step or not self.fast_pass_ok():
                 continue
-            last_run = now
             text, det = self._transcribe(to16k([ch for ch, _ in chunks]), False)
+            # a graphics card that takes a while over each listen writes the live text less often,
+            # so the end of the line is never kept waiting behind it
+            last_run = now + max(0.0, 2 * (time.monotonic() - now) - self.asr.live_step)
             if text and self._quick_ok(text, det):
                 lang, to = self._classify(text, det)
                 if self.cfg.get("hide_english") and to is None:
@@ -3647,8 +3740,9 @@ def loaded_model(cfg):
         return HOST.key
     if cfg["translator"] != "off":
         return cfg["translator"]
-    # captions aren't being translated: use any model that's already downloaded, else the small one
-    return next((k for k in ("qwen3-8b", "qwen3-14b", VISION_MODEL) if model_ready(k)), "qwen3-8b")
+    # captions aren't being translated: use any model that's already downloaded, else the one for this card
+    best = best_translator(cfg)
+    return next((k for k in (best, "qwen3-14b", "qwen3-8b", VISION_MODEL) if model_ready(k)), best)
 
 
 def translate_screen_text(texts, cfg, job, status=log, model=VISION_MODEL):
@@ -4353,6 +4447,7 @@ class App:
 
         self.tk, self.ttk = tk, ttk
         self.cfg = load_settings()
+        tidy_translators(self.cfg)
         HEARD_LANGUAGES.extend(self.cfg["usual_languages"])
         self.q = queue.Queue()
         self.asr = None
@@ -4446,8 +4541,9 @@ class App:
 
         # Translator
         row(4, "Translator")
-        self.tr_cb = ttk.Combobox(f, values=list(TRANSLATORS), state="readonly")
-        self.tr_cb.set({v: k for k, v in TRANSLATORS.items()}.get(c["translator"], "Qwen3 14B (best)"))
+        choices = translator_choices(c)
+        self.tr_cb = ttk.Combobox(f, values=list(choices), state="readonly")
+        self.tr_cb.set({v: k for k, v in choices.items()}.get(c["translator"], next(iter(choices))))
         self.tr_cb.grid(row=4, column=1, sticky="ew")
         self.tr_cb.bind("<<ComboboxSelected>>", lambda e: self.translator_changed())
 
@@ -4869,7 +4965,7 @@ class App:
         self.load_asr()
 
     def translator_changed(self):
-        self.cfg["translator"] = TRANSLATORS[self.tr_cb.get()]
+        self.cfg["translator"] = translator_choices(self.cfg)[self.tr_cb.get()]
         save_settings(self.cfg)
         self.load_translator()
 
@@ -4965,7 +5061,7 @@ class App:
         save_settings(self.cfg)
         self.apply_game_mode()
         if self.cfg["engine"] in ("sensevoice", "qwen3"):
-            self.load_asr()  # Game mode uses Qwen3-ASR alone on the GPU; otherwise SenseVoice adds live text
+            self.load_asr()  # speech on the processor uses fewer of its cores in Game mode
 
     def set_locked(self, locked):
         """Locked = can't be dragged or resized, and clicks go straight through to the game."""
@@ -5110,11 +5206,12 @@ def prepare():
     def say(s):
         print("       " + s, flush=True)
 
-    if "--translator" in sys.argv:  # picked in the installer on a first install
-        choice = sys.argv[sys.argv.index("--translator") + 1]
-        if choice in TRANSLATORS.values():
-            cfg["translator"] = choice
-            save_settings(cfg)
+    save_settings(cfg)  # (the translator for this graphics card, picked when the settings were loaded)
+    tidy_translators(cfg)
+    gb = gpu_memory_gb()
+    if cfg["translator"] != "off":
+        say(f"Translator: {LLM_MODELS[cfg['translator']]['label']}"
+            + (f" (graphics card with {gb:.0f} GB of video memory)" if gb else ""))
     ensure_llama_builds(say)
     say("AI engine downloaded.")
     # Only what the default setup uses. Qwen3-VL (screenshots without the text reader) and the CPU copy of
@@ -5122,7 +5219,7 @@ def prepare():
     keys = [ASR_MODEL] + ([cfg["translator"]] if cfg["translator"] != "off" else [])
     for key in keys:
         ensure_model(key, say)
-    ensure_sensevoice(say)  # small: live text outside Game mode
+    ensure_sensevoice(say)  # small: the stand-in if the graphics card can't run Qwen3-ASR
     say("AI models downloaded.")
 
     try:
