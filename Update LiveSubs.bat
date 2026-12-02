@@ -45,6 +45,8 @@ fc /b "%SRC%\requirements.txt" "%APP%\requirements.txt" >nul 2>&1 || set "SETUP=
 echo  [3/3] Replacing the files that changed: %CHANGED%
 robocopy "%SRC%" "%APP%" /E /IS /IT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :locked
+rem setup used to be a separate file; LiveSubs.exe does it now
+del /q "%APP%\Install LiveSubs.bat" >nul 2>&1
 call :cleanup
 echo.
 if defined SETUP goto :setup
@@ -57,7 +59,7 @@ exit /b 0
 :setup
 echo  This version needs some new parts, so setup will run now.
 echo.
-call "%APP%\Install LiveSubs.bat"
+"%APP%\LiveSubs.exe" --setup-only
 exit /b
 
 :uptodate
