@@ -1563,6 +1563,14 @@ def close_japanese_spaces(text):
     return re.sub(f"(?<=[0-9]) +(?=[{_JA_CHARS}])", "", text)
 
 
+def speech_units(text):
+    """Roughly how many syllables a line has, whatever it's written in: one for each Chinese character,
+    kana or Korean block, and one for each group of vowels in a word written in Latin letters."""
+    east = len(re.findall("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
+    latin = sum(max(1, len(re.findall(r"[aeiouy]+", w.lower()))) for w in re.findall(r"[A-Za-z']+", text))
+    return east + latin + len(re.findall(r"\d", text))
+
+
 def trusted_asr_text(text, seconds):
     """Qwen3-ASR output, or '' when there was no real speech or it can't be trusted."""
     if text.lower() in ("language", "language none") or is_junk(text, noise_words=False) or runaway_text(
@@ -1682,24 +1690,35 @@ class Qwen3GpuASR:
             messages.append({"role": "system", "content": ", ".join(self.words)})
         messages.append({"role": "user", "content": [
             {"type": "input_audio", "input_audio": {"data": wav_base64(audio16), "format": "wav"}}]})
+        def hear(msgs):
+            text, lang = parse_qwen3_asr(self._ask(msgs, max_tokens))
+            if expect and text and lang and lang not in expect:
+                redo = self._recheck(msgs, expect, strict, lang)
+                if redo:
+                    # the reply starts the way Qwen3-ASR's own "language=" option makes it start
+                    reply = self._ask(msgs + [{"role": "assistant",
+                                               "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
+                    if not quiet:
+                        log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
+                    text, lang = plain_asr_text(reply), redo
+            return text, lang
+
         try:
-            for msgs in (messages, messages[1:]):
-                text, lang = parse_qwen3_asr(self._ask(msgs, max_tokens))
-                if expect and text and lang and lang not in expect:
-                    redo = self._recheck(msgs, expect, strict, lang)
-                    if redo:
-                        # the reply starts the way Qwen3-ASR's own "language=" option makes it start
-                        reply = self._ask(msgs + [{"role": "assistant",
-                                                   "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
+            text, lang = hear(messages)
+            # For a sound it can't make out, Qwen3-ASR sometimes writes out the Custom words it was given,
+            # as they are or in the language being spoken ("Stanley, Labubu, Valorant." / "斯坦利，拉布布，
+            # 《Valorant》。"). Asked again without the list, it writes what it heard.
+            if self.words and text:
+                recited = self._recites_list(text)
+                if recited or self._only_custom_words(text) or (not quiet and seconds <= self.CHECK_WORDS_UP_TO):
+                    # A finished short line, and any line that is nothing but Custom words, is also heard
+                    # without the list. The list is there to spell what was said, not to add to it: its
+                    # version is kept only if it isn't longer than what was heard without it.
+                    plain, plain_lang = hear(messages[1:])
+                    if recited or speech_units(text) > speech_units(trusted_asr_text(plain, seconds)) * 4 / 3:
                         if not quiet:
-                            log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
-                        text, lang = plain_asr_text(reply), redo
-                # For a sound it can't make out, Qwen3-ASR sometimes writes out the Custom words it was
-                # given ("Stanley, Labubu, Valorant."). Asked again without the list, it says what it heard.
-                if not (self.words and msgs is messages and self._only_custom_words(text)):
-                    break
-                if not quiet:
-                    log(f"  heard as nothing but the Custom words ({text[:60]!r}): listening again without them")
+                            log(f"  with the Custom words {text[:60]!r}, without them {plain[:60]!r}: kept the second")
+                        text, lang = plain, plain_lang
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1715,15 +1734,24 @@ class Qwen3GpuASR:
             log(f"  heard, not shown (a hesitation sound, or not believable): {text[:80]!r}")
         return kept, lang
 
-    def _only_custom_words(self, text):
-        """Is the line made of the Custom words and nothing else, or does it recite the whole list?"""
+    # Lines up to this many seconds are also heard without the Custom words (one more listen, about 0.1 s)
+    CHECK_WORDS_UP_TO = 3.0
+
+    def _recites_list(self, text):
+        """Is the line the list of Custom words read out - as it was typed, or put into the language
+        being spoken (as many items as the list, and about as long)?"""
         t = _bare(text)
         words = [_bare(w) for w in self.words if _bare(w)]
-        if not t or not words:
+        if not t or len(words) < 2:
             return False
-        if len(words) > 1 and "".join(words) in t:
+        if "".join(words) in t:
             return True
-        for w in sorted(words, key=len, reverse=True):
+        items = [i for i in re.split(r"[，,、;；]", text) if _bare(i)]
+        return len(items) == len(words) and abs(speech_units(text) - speech_units(" ".join(self.words))) <= 2
+
+    def _only_custom_words(self, text):
+        t = _bare(text)
+        for w in sorted((_bare(w) for w in self.words if _bare(w)), key=len, reverse=True):
             t = t.replace(w, "")
         return not t
 
