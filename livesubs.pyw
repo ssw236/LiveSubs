@@ -7,7 +7,7 @@ Text -> captions: a local AI model (Qwen3, run by a built-in llama.cpp engine on
 
 Everything runs offline on your PC after setup.
 
-First time:  double-click "Install LiveSubs.bat"
+First time:  double-click "LiveSubs.exe"
 After that:  open "LiveSubs" from your desktop or Start menu
 """
 
@@ -1368,7 +1368,7 @@ class SenseVoiceASR:
         want_gpu = device in ("cuda", "auto")
         use_gpu = want_gpu and sensevoice_gpu_ok(status)
         if device == "cuda" and not use_gpu:
-            status("GPU speech engine not available - using CPU (run the installer to add it)")
+            status("GPU speech engine not available - using CPU (run LiveSubs.exe to add it)")
             log("SenseVoice: GPU requested but not available; using CPU")
         self.device = "cuda" if use_gpu else "cpu"
         status(f"Loading SenseVoice on {'GPU' if use_gpu else 'CPU'}...")
@@ -2058,7 +2058,7 @@ class LlamaHost:
             self.stop()
             label = LLM_MODELS[key]["label"]
             if not model_ready(key):
-                raise RuntimeError(f"{label} isn't downloaded - run 'Install LiveSubs.bat'.")
+                raise RuntimeError(f"{label} isn't downloaded - run LiveSubs.exe in the LiveSubs folder.")
             builds = sorted(LLAMA_BUILDS, key=lambda b: b[0] != self.backend)
             errors = []
             for backend, device, _urls in builds:
@@ -2090,7 +2090,7 @@ class LlamaHost:
                     log(f"AI engine ({backend}) failed: {e}")
                     self.stop()
             if not errors:
-                raise RuntimeError("AI engine isn't downloaded - run 'Install LiveSubs.bat'.")
+                raise RuntimeError("AI engine isn't downloaded - run LiveSubs.exe in the LiveSubs folder.")
             raise RuntimeError("AI engine couldn't use the GPU (" + "; ".join(errors) + ")")
 
     def _start(self, exe, device, key):
@@ -5198,7 +5198,7 @@ class App:
 
 
 # --------------------------------------------------------------------------
-# Setup helpers (used by "Install LiveSubs.bat")
+# Setup helpers (used by LiveSubs.exe)
 # --------------------------------------------------------------------------
 def prepare():
     cfg = load_settings()
