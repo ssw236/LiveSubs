@@ -1894,7 +1894,26 @@ class WhisperASR:
         return self._run(audio16, "translate", language, True)[0]
 
 
+def check_speech_package():
+    """A setup closed halfway through its packages step can leave sherpa-onnx (the voice detector, speaker
+    colours and SenseVoice) without the engine library it needs. Loading it then closes LiveSubs on the
+    spot with nothing on screen, so say what's wrong instead."""
+    if sys.platform != "win32":
+        return
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec("sherpa_onnx")  # (finds it without loading it)
+        lib = os.path.join(os.path.dirname(spec.origin), "lib")
+    except Exception:
+        return
+    if os.path.isdir(lib) and not os.path.exists(os.path.join(lib, "onnxruntime.dll")):
+        raise RuntimeError("A speech package is damaged (a setup was interrupted). "
+                           "Close LiveSubs and run LiveSubs.exe - it repairs it.")
+
+
 def load_asr(engine, device, status, game_mode=True, words=(), asr_model=None):
+    check_speech_package()
     gpu = None
     if engine == "qwen3" and device != "cpu":
         try:

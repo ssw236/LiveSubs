@@ -37,7 +37,8 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 2. Press Enter to use the folder it suggests, or type a different one. It downloads LiveSubs and sets
    everything up, including Python if you don't have it, and downloads the AI models that suit your
    graphics card. If it's interrupted, run it again and it continues where it stopped.
-3. Open **LiveSubs** from the Desktop shortcut.
+3. Open **LiveSubs** from the Desktop shortcut. Once it's set up, running LiveSubs.exe again simply opens
+   LiveSubs too.
 
 LiveSubs.exe is new and isn't signed, so Windows may show a "Windows protected your PC" box. Click
 **More info**, then **Run anyway**.

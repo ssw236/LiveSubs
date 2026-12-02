@@ -2,11 +2,12 @@
 //
 // It downloads the newest LiveSubs from GitHub into a folder you choose and sets everything up there:
 // Python 3.12 if it's missing, the packages, the AI engine and models, and the shortcuts.
-// Run it again later (from anywhere, or from inside the LiveSubs folder) and it updates that folder.
+// Once LiveSubs is set up, running it again just opens LiveSubs, the way its shortcut does.
+// (Updating is "Update LiveSubs.bat"; a folder from before that file existed is updated by running this in it.)
 //
 // Built by build.bat with the C# compiler that comes with Windows - nothing else is needed.
 //
-//   LiveSubs.exe                    asks where to install
+//   LiveSubs.exe                    opens LiveSubs if it's set up; otherwise asks where to install
 //   LiveSubs.exe "D:\LiveSubs"      installs there without asking
 //   LiveSubs.exe --setup-only       sets up the folder it is in, without downloading LiveSubs again
 //   LiveSubs.exe --download-only    gets the files but doesn't set anything up
@@ -23,7 +24,7 @@ using System.Threading;
 [assembly: AssemblyTitle("LiveSubs setup")]
 [assembly: AssemblyProduct("LiveSubs")]
 [assembly: AssemblyDescription("Downloads and sets up LiveSubs")]
-[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 
 static class LiveSubsSetup
 {
@@ -40,26 +41,50 @@ static class LiveSubsSetup
         public Stop(string why) : base(why) { }
     }
 
+    [STAThread]
     static int Main(string[] args)
     {
-        try { Console.Title = "LiveSubs setup"; } catch { }
         bool downloadOnly = false, setupOnly = false;
         string folder = null;
+#if SELFTEST
+        bool planOnly = false;
+#endif
         foreach (string a in args)
         {
             if (a == "--download-only") downloadOnly = true;
             else if (a == "--setup-only") setupOnly = true;
 #if SELFTEST
             else if (a == "--selftest") return SelfTest(args);
+            else if (a == "--plan") planOnly = true;
 #endif
             else if (!a.StartsWith("--")) folder = a;
         }
+        string here = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        if (folder == null && !downloadOnly && !setupOnly)
+        {
+            // Already set up? Then there's nothing to install: open LiveSubs, the way its shortcut does.
+            bool ownWindow = HideOwnWindow();  // (double-clicked: no black window flashing up first)
+            string shortcut = InstalledShortcut(here);
+#if SELFTEST
+            if (planOnly)
+            {
+                Console.WriteLine(shortcut != null ? "open: " + shortcut : "set up");
+                return 0;
+            }
+#endif
+            if (shortcut != null && Open(shortcut))
+            {
+                Console.WriteLine(" Opening LiveSubs...");
+                return 0;
+            }
+            if (ownWindow) ShowWindow(GetConsoleWindow(), 5);  // setup it is: its window is needed after all
+        }
+        try { Console.Title = "LiveSubs setup"; } catch { }
         Console.WriteLine();
         Console.WriteLine(" ===== LiveSubs setup =====");
         Console.WriteLine();
         try
         {
-            string here = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             if (folder == null && (setupOnly || File.Exists(Path.Combine(here, "livesubs.pyw"))))
             {
                 folder = here;  // run from inside a LiveSubs folder: that's the one to update and set up
@@ -100,7 +125,7 @@ static class LiveSubsSetup
             SetUp(folder);
             Console.WriteLine();
             Console.WriteLine(" ===== Done! =====");
-            Console.WriteLine(" Open LiveSubs from the shortcut on your desktop.");
+            Console.WriteLine(" Open LiveSubs from the shortcut on your desktop, or by running LiveSubs.exe again.");
             Console.WriteLine();
             WaitForKey();
             return 0;
@@ -124,6 +149,119 @@ static class LiveSubsSetup
         catch (Exception e)
         {
             return Fail(e.Message);
+        }
+    }
+
+    // ---------------------------------------------------------------- already set up: just open it
+
+    // The LiveSubs shortcut to open instead of setting anything up, or null. Making the shortcuts is the
+    // last step of setup, so a shortcut that still leads to a LiveSubs folder means setup finished there.
+    // Run from inside a LiveSubs folder, only a shortcut to that folder counts (another copy gets set up).
+    static string InstalledShortcut(string here)
+    {
+        bool inFolder = File.Exists(Path.Combine(here, "livesubs.pyw"));
+        foreach (string dir in ShortcutFolders())
+        {
+            try
+            {
+                string shortcut = Path.Combine(dir, "LiveSubs.lnk");
+                string program, script;
+                if (!File.Exists(shortcut) || !ReadShortcut(shortcut, out program, out script)) continue;
+                if (!File.Exists(program) || !File.Exists(script)) continue;  // Python or LiveSubs was removed
+                if (!SpeechPackageWhole(program)) continue;                    // damaged: setup repairs it
+                if (!string.Equals(Path.GetFileName(script), "livesubs.pyw", StringComparison.OrdinalIgnoreCase)) continue;
+                string home = Path.GetDirectoryName(Path.GetFullPath(script));
+                if (inFolder && !string.Equals(home.TrimEnd('\\'), Path.GetFullPath(here).TrimEnd('\\'),
+                                               StringComparison.OrdinalIgnoreCase)) continue;
+                // A folder from before "Update LiveSubs.bat" existed is updated by running this program
+                if (!File.Exists(Path.Combine(home, "Update LiveSubs.bat"))) continue;
+                return shortcut;
+            }
+            catch (Exception) { }
+        }
+        return null;
+    }
+
+    static string[] ShortcutFolders()
+    {
+#if SELFTEST
+        string test = Environment.GetEnvironmentVariable("LIVESUBS_TEST_SHORTCUTS");  // the tests use their own
+        if (test != null) return new[] { test };
+#endif
+        return new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs),          // Start menu
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+        };
+    }
+
+    // What a shortcut starts: the program, and the script it's given (LiveSubs' is: pythonw.exe "...\livesubs.pyw").
+    static bool ReadShortcut(string shortcut, out string program, out string script)
+    {
+        program = script = null;
+        Type type = Type.GetTypeFromProgID("WScript.Shell");
+        if (type == null) return false;
+        object shell = Activator.CreateInstance(type);
+        try
+        {
+            object link = type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcut });
+            try
+            {
+                program = (string)link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null);
+                script = ((string)link.GetType().InvokeMember("Arguments", BindingFlags.GetProperty, null, link, null) ?? "")
+                         .Trim().Trim('"');
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(link);
+            }
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(shell);
+        }
+        return !string.IsNullOrEmpty(program) && script.Length > 0;
+    }
+
+    static bool Open(string shortcut)
+    {
+        try
+        {
+            ProcessStartInfo info = new ProcessStartInfo(shortcut);
+            info.UseShellExecute = true;  // exactly what double-clicking the shortcut does
+            Process.Start(info);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetConsoleWindow();
+
+    [DllImport("kernel32.dll")]
+    static extern uint GetConsoleProcessList(uint[] list, uint count);
+
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr window, int how);
+
+    // Hides this program's window if the window is its own (it was double-clicked, not run from a
+    // command prompt or a .bat file). Returns whether it did.
+    static bool HideOwnWindow()
+    {
+        try
+        {
+            if (GetConsoleProcessList(new uint[2], 2) != 1) return false;
+            IntPtr window = GetConsoleWindow();
+            if (window == IntPtr.Zero) return false;
+            ShowWindow(window, 0);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -229,9 +367,20 @@ static class LiveSubsSetup
 
         Console.WriteLine();
         Console.WriteLine(" [2/4] Installing packages (can take a few minutes)...");
-        if (Run(py, "-m pip install --disable-pip-version-check -q --upgrade -r requirements.txt", folder) != 0)
+        // Not "--upgrade": packages that are new enough are left alone. Upgrading swapped the GPU build of
+        // the speech package for the newest ordinary one on every run, to be swapped back two steps later,
+        // and a setup closed in between left LiveSubs crashing as it started.
+        if (Run(py, "-m pip install --disable-pip-version-check -q -r requirements.txt", folder) != 0)
             throw new Stop("The packages couldn't be installed - see the messages above for details.");
-        WhisperGpu(py, folder);
+        bool gpuBuild = WhisperGpu(py, folder);
+        if (!SpeechPackageWhole(py))
+        {
+            Console.WriteLine("        Repairing the speech package (an earlier setup was interrupted)...");
+            Run(py, "-m pip uninstall -y --disable-pip-version-check -q sherpa-onnx sherpa-onnx-core", folder);
+            if (Run(py, "-m pip install --disable-pip-version-check -q " + (gpuBuild ? SherpaGpu : "sherpa-onnx"), folder) != 0
+                || !SpeechPackageWhole(py))
+                throw new Stop("The speech package couldn't be repaired - see the messages above for details.");
+        }
 
         Console.WriteLine();
         Console.WriteLine(" [3/4] Downloading and testing the AI engine and models...");
@@ -311,9 +460,10 @@ static class LiveSubsSetup
 
     // Optional: GPU libraries for the Whisper speech engines. The default setup doesn't need them: its
     // speech recognition already runs on the graphics card through the AI engine.
-    static void WhisperGpu(string py, string folder)
+    // Returns whether the GPU build of the speech package is the one installed.
+    static bool WhisperGpu(string py, string folder)
     {
-        if (!OnPath("nvidia-smi.exe")) return;
+        if (!OnPath("nvidia-smi.exe")) return false;
         if (Run(py, "-m pip show -q nvidia-cudnn-cu12", folder, true) != 0)
         {
             Console.WriteLine();
@@ -322,14 +472,38 @@ static class LiveSubsSetup
             Console.Write("  Add it? Press Y or N: ");
             bool yes = AskYesNo(20, false);
             Console.WriteLine(yes ? "Y" : "N");
-            if (!yes) return;
+            if (!yes) return false;
         }
         Console.WriteLine("        Installing the GPU libraries for Whisper...");
         if (Run(py, "-m pip install --disable-pip-version-check -q nvidia-cublas-cu12 \"nvidia-cudnn-cu12==9.*\" "
-                    + "nvidia-cuda-runtime-cu12 nvidia-cufft-cu12 nvidia-curand-cu12", folder) != 0) return;
-        if (Run(py, "-m pip install --disable-pip-version-check -q \"sherpa-onnx==2.0.1+cuda12.cudnn9\" "
-                    + "-f https://k2-fsa.github.io/sherpa/onnx/cuda.html", folder) != 0)
+                    + "nvidia-cuda-runtime-cu12 nvidia-cufft-cu12 nvidia-curand-cu12", folder) != 0) return false;
+        if (Run(py, "-m pip install --disable-pip-version-check -q " + SherpaGpu, folder) != 0)
+        {
             Console.WriteLine("        (GPU version of the speech engine unavailable - SenseVoice will use the CPU)");
+            return false;
+        }
+        return true;
+    }
+
+    const string SherpaGpu = "\"sherpa-onnx==2.0.1+cuda12.cudnn9\" -f https://k2-fsa.github.io/sherpa/onnx/cuda.html";
+
+    // Is the speech package (sherpa-onnx) all there? A setup that was closed halfway through its packages
+    // step can leave it without the engine library it needs, and LiveSubs then crashes as it starts.
+    // python: python.exe or pythonw.exe. If the package can't be found where Python usually keeps it,
+    // nothing is known to be wrong.
+    static bool SpeechPackageWhole(string python)
+    {
+        try
+        {
+            string dir = Path.GetDirectoryName(Path.GetFullPath(python));
+            foreach (string home in new[] { dir, Path.GetDirectoryName(dir) })  // (in a venv, Python is in Scripts)
+            {
+                string lib = Path.Combine(home, @"Lib\site-packages\sherpa_onnx\lib");
+                if (Directory.Exists(lib)) return File.Exists(Path.Combine(lib, "onnxruntime.dll"));
+            }
+        }
+        catch (Exception) { }
+        return true;
     }
 
     // ---------------------------------------------------------------- helpers
