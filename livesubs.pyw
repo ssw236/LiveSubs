@@ -787,17 +787,66 @@ def _com_init():
         pass  # already initialised on this thread
 
 
+_PROC_FACTS = {}  # pid -> (start time, exe name, parent pids): none of these change while a program runs
+
+
+def _proc_facts(pid, parents=False):
+    """(exe name, parent pids) of a running program, or None if it's gone. Remembered per program:
+    looking up one program's parents takes Windows a list of every program running (about 5 ms each),
+    and this is asked every 2 seconds for as long as LiveSubs listens to chosen apps."""
+    import psutil
+
+    try:
+        p = psutil.Process(pid)
+        started = p.create_time()
+        hit = _PROC_FACTS.get(pid)
+        if not hit or hit[0] != started:  # a new program (Windows reuses process numbers)
+            hit = (started, p.name(), None)
+        if parents and hit[2] is None:
+            hit = (started, hit[1], frozenset(q.pid for q in p.parents()))
+        _PROC_FACTS[pid] = hit
+        return hit[1], hit[2] or frozenset()
+    except Exception:
+        _PROC_FACTS.pop(pid, None)
+        return None
+
+
+def _session_pids():
+    """Process numbers of the apps with an audio session on the default output, asked of Windows
+    directly. (pycaw's own helper first reads every property of the sound device, about 17 ms a time.)"""
+    import comtypes
+    from pycaw.constants import CLSID_MMDeviceEnumerator
+    from pycaw.pycaw import EDataFlow, ERole, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator
+
+    devices = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator,
+                                        comtypes.CLSCTX_INPROC_SERVER)
+    speakers = devices.GetDefaultAudioEndpoint(EDataFlow.eRender.value, ERole.eMultimedia.value)
+    manager = speakers.Activate(IAudioSessionManager2._iid_, comtypes.CLSCTX_ALL, None)
+    sessions = manager.QueryInterface(IAudioSessionManager2).GetSessionEnumerator()
+    pids = set()
+    for i in range(sessions.GetCount()):
+        ctl = sessions.GetSession(i)
+        if ctl is not None:
+            pids.add(ctl.QueryInterface(IAudioSessionControl2).GetProcessId())
+    pids.discard(0)  # Windows' own system sounds
+    return pids
+
+
 def audio_sessions():
     """{pid: exe name} for every app with an audio session on the default output."""
-    from pycaw.pycaw import AudioUtilities
+    try:
+        pids = _session_pids()
+    except Exception:  # (a pycaw that's laid out differently: its slower helper does the same job)
+        from pycaw.pycaw import AudioUtilities
 
+        pids = {s.ProcessId for s in AudioUtilities.GetAllSessions() if s.ProcessId}
     out = {}
-    for s in AudioUtilities.GetAllSessions():
-        try:
-            if s.ProcessId and s.Process:
-                out[s.ProcessId] = s.Process.name()
-        except Exception:
-            pass
+    for pid in pids:
+        facts = _proc_facts(pid)
+        if facts:
+            out[pid] = facts[0]
+    for pid in set(_PROC_FACTS) - pids:  # programs that have stopped playing sound or closed
+        _PROC_FACTS.pop(pid, None)
     return out
 
 
@@ -1038,19 +1087,14 @@ class AppMixCapture:
         threading.Thread(target=self._mix, daemon=True).start()
 
     def _wanted(self, sessions):
-        import psutil
-
         me = os.getpid()
         pids = {pid for pid, name in sessions.items()
                 if pid != me and ((_app_key(name) in self.apps) == (self.mode == "include"))}
         # an app's helper processes are captured with their parent - don't record them twice
         out = {}
         for pid in pids:
-            try:
-                parents = {p.pid for p in psutil.Process(pid).parents()}
-            except Exception:
-                parents = set()
-            if not parents & pids:
+            facts = _proc_facts(pid, parents=True)
+            if not (facts and facts[1] & pids):
                 out[pid] = sessions[pid]
         return out
 
@@ -2001,7 +2045,8 @@ class LlamaHost:
         self.backend = None  # remembered once one works
         self.lock = threading.RLock()
         self.game_mode = True
-        self.lean = True  # thread-saving options; turned off automatically if this engine build rejects them
+        self.loaded = False  # the engine has its model on the graphics card and is answering
+        self.lean = True  # thread- and memory-saving options; turned off automatically if this engine build rejects them
 
     def running(self, key=None):
         return self.proc is not None and self.proc.poll() is None and (key is None or key == self.key)
@@ -2033,7 +2078,7 @@ class LlamaHost:
                     except Exception as first:
                         if not self.lean or not self._rejected_option():
                             raise
-                        log(f"Engine didn't accept the thread options ({first}); retrying without them")
+                        log(f"Engine didn't accept the thread and memory options ({first}); retrying without them")
                         self.stop()
                         self.lean = False
                         self._start(exe, device, key)
@@ -2065,18 +2110,22 @@ class LlamaHost:
             # everything runs on the GPU, so the CPU side only needs a couple of threads,
             # and --poll 0 stops them spinning at 100% while waiting
             args += ["-t", "2", "-tb", "2", "--poll", "0"]
+            # Ordinary memory (RAM), which a game needs too. The engine keeps old requests to answer
+            # repeats faster - up to 8 GB each for speech and translation - but every line here is new,
+            # so that was 8 GB of RAM for nothing. And once the model is on the graphics card, its
+            # file doesn't need to stay in RAM as well.
+            args += ["--cache-ram", "0", "--load-mode", "none"]
         logf = open_log(LLM_LOG, binary=True)
         logf.write(f"\n===== {time.ctime()} {' '.join(args)}\n".encode())
         logf.flush()
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
         if sys.platform == "win32" and self.game_mode:
             flags |= BELOW_NORMAL
+        self.loaded = False
         self.proc = subprocess.Popen(args, cwd=os.path.dirname(exe), stdout=logf, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, creationflags=flags)
         logf.close()
         _kill_with_us(self.proc)
-        if self.game_mode:
-            set_gpu_priority(self.proc, True)
         self.port, self.key = port, key
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
@@ -2085,6 +2134,11 @@ class LlamaHost:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                     if r.status == 200:
+                        # Only now: Windows refuses to set a program's GPU priority until the
+                        # program has started using the graphics card.
+                        self.loaded = True
+                        if self.game_mode:
+                            set_gpu_priority(self.proc, True)
                         return
             except Exception:
                 pass  # 503 while the model is still loading
@@ -2105,7 +2159,8 @@ class LlamaHost:
         self.game_mode = on
         if self.running():
             set_priority(self.proc.pid, on)
-            set_gpu_priority(self.proc, on)
+            if self.loaded:  # (an engine that's still loading gets it when it's ready)
+                set_gpu_priority(self.proc, on)
 
     def chat(self, key, messages, max_tokens=300, temperature=0.2, timeout=60, status=log, on_text=None,
              extra=None, full=False):
