@@ -249,14 +249,18 @@ SCRIPT_FONTS = {
     "ne": "Nirmala UI", "si": "Nirmala UI", "am": "Ebrima", "my": "Myanmar Text",
 }
 
-# Things speech models "hear" in near-silence / music / breathing.
+# Never shown as a line of their own: hesitation sounds, and the sign-offs speech models "hear" in
+# near-silence / music / breathing (they learned from subtitled videos).
 JUNK = {
-    "thank you.", "thanks for watching!", "thank you for watching.", "thanks for watching.",
-    "you", "bye.", "please subscribe.", "subtitles by the amara.org community",
+    "thanks for watching!", "thank you for watching.", "thanks for watching.",
+    "please subscribe.", "subtitles by the amara.org community",
     "ご視聴ありがとうございました", "시청해주셔서 감사합니다", "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
-    "嗯", "啊", "呃", "哦", "唉", "嗯嗯", "음", "어", "아", "네", "うん", "ん", "え", "あ",
-    "yeah", "uh", "um", "hmm", "oh",
+    "嗯", "啊", "呃", "唉", "嗯嗯", "음", "어", "아", "うん", "ん", "え", "あ",
+    "uh", "um", "hmm", "ah", "mm",
 }
+# Real words that Whisper and SenseVoice also write for noise and silence, so from them they aren't
+# shown. Qwen3-ASR doesn't make them up: from it they are what someone said.
+NOISE_WORDS = {"thank you.", "you", "bye.", "yeah", "oh", "哦", "네"}
 
 DEFAULTS = {
     "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
@@ -532,9 +536,18 @@ def save_settings(cfg):
         log("Could not save settings:", e)
 
 
-def is_junk(text):
-    t = re.sub(r"[\s。，、！？!?,.…~～\-·]+", "", text.lower())
-    return not t or t in {re.sub(r"[\s。，、！？!?,.…~～\-·]+", "", j) for j in JUNK}
+def _bare(text):
+    return re.sub(r"[\s。，、！？!?,.…~～\-·]+", "", text.lower())
+
+
+_JUNK_BARE = {_bare(j) for j in JUNK}
+_NOISE_WORDS_BARE = {_bare(j) for j in NOISE_WORDS}
+
+
+def is_junk(text, noise_words=True):
+    """noise_words=False: the speech model doesn't write "you" or "oh" for noise, so those are kept."""
+    t = _bare(text)
+    return not t or t in _JUNK_BARE or (noise_words and t in _NOISE_WORDS_BARE)
 
 
 _PUNCT = re.compile(r"[\s。，、！？!?,.…~～\-·:：;；\"'“”‘’()（）]+")
@@ -646,10 +659,16 @@ def caption_target(text, lang, cfg, trust=False):
     return None
 
 
-def runaway_text(text):
-    """Speech models occasionally get stuck repeating themselves; such output can't be trusted."""
-    t = _PUNCT.sub("", text)
-    return bool(re.search(r"(.{2,12}?)\1{4,}", t))
+def runaway_text(text, seconds):
+    """Speech models occasionally get stuck repeating themselves; such output can't be trusted.
+    People repeat themselves too ("no, no, no, no, no, no - I mean..."), so a line only counts as
+    stuck when the repeats are most of it, and there are more of them than anyone says in a row
+    or than fit in the time."""
+    t = _PUNCT.sub("", text).lower()
+    m = re.search(r"(.{2,12}?)\1{4,}", t)
+    if not m or len(m.group(0)) * 2 <= len(t):
+        return False
+    return len(m.group(0)) >= 8 * len(m.group(1)) or len(m.group(0)) > 8 + 12 * seconds
 
 
 def parse_words(raw):
@@ -845,8 +864,56 @@ def audio_sessions():
         facts = _proc_facts(pid)
         if facts:
             out[pid] = facts[0]
-    for pid in set(_PROC_FACTS) - pids:  # programs that have stopped playing sound or closed
-        _PROC_FACTS.pop(pid, None)
+    return out
+
+
+_SNAPSHOT = None
+
+
+def _snapshot_tools():
+    """Builds (once) the ctypes bindings for listing running programs."""
+    global _SNAPSHOT
+    if _SNAPSHOT:
+        return _SNAPSHOT
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_void_p), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", ctypes.c_long), ("flags", wintypes.DWORD),
+                    ("exe", wintypes.WCHAR * 260)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _SNAPSHOT = (k32, Entry, ctypes, wintypes.HANDLE(-1).value)
+    return _SNAPSHOT
+
+
+def running_programs():
+    """{pid: exe name} of every program running, from one Windows snapshot (a few ms).
+    Empty if Windows wouldn't give one."""
+    out = {}
+    try:
+        k32, Entry, ctypes, invalid = _snapshot_tools()
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == invalid:
+            return out
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(entry)
+            ref = ctypes.byref(entry)
+            more = k32.Process32FirstW(snap, ref)
+            while more:
+                out[entry.pid] = entry.exe
+                more = k32.Process32NextW(snap, ref)
+        finally:
+            k32.CloseHandle(snap)
+    except Exception as e:
+        log("Could not list running programs:", e)
     return out
 
 
@@ -1086,23 +1153,41 @@ class AppMixCapture:
         threading.Thread(target=self._manage, daemon=True).start()
         threading.Thread(target=self._mix, daemon=True).start()
 
-    def _wanted(self, sessions):
-        me = os.getpid()
-        pids = {pid for pid, name in sessions.items()
-                if pid != me and ((_app_key(name) in self.apps) == (self.mode == "include"))}
-        # an app's helper processes are captured with their parent - don't record them twice
+    def _wanted(self):
+        """{pid: exe name} of the programs to capture. Each is captured together with its helper
+        programs, so only the top one of a family is listed."""
+        running = running_programs()
+        if self.mode == "include" and running:
+            # Every chosen app that's running, whether or not it's playing anything yet. Apps open and
+            # close their sound output as they need it (Discord's does for videos and streams), and
+            # an app only noticed once it's playing has already lost its first second or two.
+            sessions = {}
+            pids = {pid: name for pid, name in running.items() if _app_key(name) in self.apps}
+        else:
+            sessions = audio_sessions()
+            pids = {pid: name for pid, name in sessions.items()
+                    if (_app_key(name) in self.apps) == (self.mode == "include")}
+        # For the same reason, a program that's being listened to stays listened to until it closes,
+        # not just until it goes quiet.
+        for pid, s in self.streams.items():
+            still_there = _app_key(running.get(pid)) == _app_key(s.name) if running else pid in sessions
+            if pid not in pids and not s.failed and still_there:
+                pids[pid] = s.name
+        pids.pop(os.getpid(), None)
         out = {}
-        for pid in pids:
+        for pid, name in pids.items():
             facts = _proc_facts(pid, parents=True)
-            if not (facts and facts[1] & pids):
-                out[pid] = sessions[pid]
+            if not (facts and facts[1] & pids.keys()):
+                out[pid] = name
+        for pid in set(_PROC_FACTS) - pids.keys() - sessions.keys():  # closed, or nothing to do with us
+            _PROC_FACTS.pop(pid, None)
         return out
 
     def _manage(self):
         _com_init()
         while not self.stop_evt.is_set():
             try:
-                wanted = self._wanted(audio_sessions())
+                wanted = self._wanted()
                 now = time.monotonic()
                 for pid in list(self.streams):
                     s = self.streams[pid]
@@ -1461,7 +1546,8 @@ def close_japanese_spaces(text):
 
 def trusted_asr_text(text, seconds):
     """Qwen3-ASR output, or '' when there was no real speech or it can't be trusted."""
-    if text.lower() in ("language", "language none") or is_junk(text) or runaway_text(text):
+    if text.lower() in ("language", "language none") or is_junk(text, noise_words=False) or runaway_text(
+            text, seconds):
         return ""
     if len(text) > 40 + seconds * 25:  # far more text than anyone can say in that time
         return ""
@@ -1587,7 +1673,10 @@ class Qwen3GpuASR:
                 ASR_HOST.stop()
                 self.failures = 0
             return "", ""
-        return trusted_asr_text(text, seconds), lang
+        kept = trusted_asr_text(text, seconds)
+        if text and not kept and not quiet:  # in the log, so a line that never showed can be traced
+            log(f"  heard, not shown (a hesitation sound, or not believable): {text[:80]!r}")
+        return kept, lang
 
     @staticmethod
     def _ask(messages, max_tokens, **kw):
@@ -2454,6 +2543,9 @@ class Translator(threading.Thread):
 class Listener(threading.Thread):
     MAX_SEG = 10.0     # seconds: a line longer than this is split at its most recent pause
     MIN_SPEECH = 0.25  # seconds of detected voice a line needs to count at all
+    # Qwen3-ASR hears a click or blip as nothing, so with it a line can be as short as a one-syllable
+    # answer ("对", "好", "yeah"), which is only 0.1-0.2 s of detected voice.
+    MIN_SPEECH_QWEN3 = 0.1
 
     def __init__(self, asr, translator, cfg, out_q, speakers=None, gate=None):
         super().__init__(daemon=True)
@@ -2717,7 +2809,7 @@ class Listener(threading.Thread):
             st["chunks"] = rest
             st["voiced"] = any(sp for _, sp in rest)
             st["quiet"] = 0
-            if voice < self.MIN_SPEECH:  # a click or blip, not a line
+            if voice < (self.MIN_SPEECH_QWEN3 if self.asr.kind == "qwen3gpu" else self.MIN_SPEECH):  # a click or blip
                 if self.utt_id is not None:
                     self.out.put(("dropped", self.utt_id))
                     self.utt_id = None
