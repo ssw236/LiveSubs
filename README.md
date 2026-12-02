@@ -39,6 +39,15 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
    where it stopped.
 3. Open **LiveSubs** from the Desktop shortcut.
 
+## Update
+
+Double-click **Update LiveSubs.bat** in your LiveSubs folder, then close LiveSubs and open it again. It
+downloads the newest version and replaces only the program's own files. Your AI models, settings and chat
+logs stay exactly as they are.
+
+If your folder has no *Update LiveSubs.bat* (it was added later), download the ZIP once more and copy its
+files into your LiveSubs folder, replacing the old ones.
+
 ## Using it
 
 ![The LiveSubs control panel](images/control-panel.png)
