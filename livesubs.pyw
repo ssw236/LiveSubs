@@ -108,6 +108,21 @@ def best_translator(cfg=None):
     return next((k for k in ("qwen3-14b", "qwen3-8b") if model_ready(k)), "qwen3-8b")
 
 
+def best_asr_model(cfg=None):
+    """Which Qwen3-ASR listens. The 1.7B one mishears far less when speech is fast, mumbled or squeezed
+    by a voice call (the 0.6B one writes 爸爸 for 宝宝, 矛盾 for "model"), and is as quick. It takes about
+    2 GB more video memory, so it's for graphics cards with more than 12 GB, and not for Game mode,
+    where that memory is the game's."""
+    cfg = cfg or {}
+    gb = gpu_memory_gb() or cfg.get("vram_gb") or 0
+    return ASR_MODEL_BIG if gb > BIG_CARD_GB and not cfg.get("game_mode", True) else ASR_MODEL
+
+
+def asr_models(cfg=None):
+    """Every Qwen3-ASR this PC can end up using, so switching Game mode never waits for a download."""
+    return list(dict.fromkeys([ASR_MODEL, best_asr_model(dict(cfg or {}, game_mode=False))]))
+
+
 def translator_choices(cfg=None):
     """What the Translator list shows: the translator for this graphics card, or off."""
     best = best_translator(cfg)
@@ -304,6 +319,10 @@ TRANSLATE_PROMPT = (
     "- Turn slang, internet slang and idioms into the natural English equivalent. Never translate "
     "an idiom or slang term literally.\n"
     "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
+    "- In Mandarin, 他妈 / 他妈的 / 特么 dropped into a sentence is swearing (\"fucking\", \"damn\"), not "
+    "anyone's mother: never write \"his mom\" for it, and never leave it untranslated. It is a mother only "
+    "when the line is plainly about a parent (他妈妈来了, 他妈是医生, 他妈说...). And 头大 (看得我头大) "
+    "is about something being a headache to deal with, not about the size of a head.\n"
     "- Drop filler and honorific noise that sounds unnatural in English (e.g. 啊/嘛/吧, 요/죠, ね/よ) "
     "but keep the feeling it adds.\n"
     "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines and "
@@ -1624,14 +1643,25 @@ class Qwen3GpuASR:
     live_step = 0.4
     refiner = None
 
-    def __init__(self, status, words=()):
-        if not model_ready(ASR_MODEL):
-            ensure_model(ASR_MODEL, status)  # ~1 GB, first time only
-        status("Loading Qwen3-ASR on the GPU...")
-        ASR_HOST.use(ASR_MODEL, status)
+    def __init__(self, status, words=(), model=None):
         self.words = [w.replace(",", " ") for w in words]
         self.failures = 0
-        self.listen(np.zeros(WHISPER_SR, np.float32), raise_errors=True)  # warm-up: the engine answers
+        for key in dict.fromkeys([model or ASR_MODEL, ASR_MODEL]):
+            try:
+                if not model_ready(key):
+                    ensure_model(key, status)  # 1 GB (2.5 GB for the 1.7B one), first time only
+                status("Loading Qwen3-ASR on the GPU...")
+                ASR_HOST.use(key, status)
+                self.model = key
+                self.listen(np.zeros(WHISPER_SR, np.float32), raise_errors=True, quiet=True)  # warm-up: it answers
+                break
+            except Exception as e:
+                if key == ASR_MODEL:
+                    raise
+                # couldn't be downloaded, or the video memory is full: the light one still listens
+                log(f"{LLM_MODELS[key]['label']} unavailable ({e}), using the lighter Qwen3-ASR")
+        if self.model == ASR_MODEL_BIG:
+            self.name = "Qwen3-ASR 1.7B"
 
     # On auto-detect, speech heard as a language that isn't expected is kept only if Qwen3-ASR is at
     # least 100 times surer of it than of every expected language (log-odds difference)
@@ -1653,16 +1683,23 @@ class Qwen3GpuASR:
         messages.append({"role": "user", "content": [
             {"type": "input_audio", "input_audio": {"data": wav_base64(audio16), "format": "wav"}}]})
         try:
-            text, lang = parse_qwen3_asr(self._ask(messages, max_tokens))
-            if expect and text and lang and lang not in expect:
-                redo = self._recheck(messages, expect, strict, lang)
-                if redo:
-                    # the reply starts the way Qwen3-ASR's own "language=" option makes it start
-                    reply = self._ask(messages + [{"role": "assistant",
+            for msgs in (messages, messages[1:]):
+                text, lang = parse_qwen3_asr(self._ask(msgs, max_tokens))
+                if expect and text and lang and lang not in expect:
+                    redo = self._recheck(msgs, expect, strict, lang)
+                    if redo:
+                        # the reply starts the way Qwen3-ASR's own "language=" option makes it start
+                        reply = self._ask(msgs + [{"role": "assistant",
                                                    "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
-                    if not quiet:
-                        log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
-                    text, lang = plain_asr_text(reply), redo
+                        if not quiet:
+                            log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
+                        text, lang = plain_asr_text(reply), redo
+                # For a sound it can't make out, Qwen3-ASR sometimes writes out the Custom words it was
+                # given ("Stanley, Labubu, Valorant."). Asked again without the list, it says what it heard.
+                if not (self.words and msgs is messages and self._only_custom_words(text)):
+                    break
+                if not quiet:
+                    log(f"  heard as nothing but the Custom words ({text[:60]!r}): listening again without them")
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1678,9 +1715,28 @@ class Qwen3GpuASR:
             log(f"  heard, not shown (a hesitation sound, or not believable): {text[:80]!r}")
         return kept, lang
 
-    @staticmethod
-    def _ask(messages, max_tokens, **kw):
-        return ASR_HOST.chat(ASR_MODEL, messages, max_tokens=max_tokens, temperature=0.0, timeout=30, **kw)
+    def _only_custom_words(self, text):
+        """Is the line made of the Custom words and nothing else, or does it recite the whole list?"""
+        t = _bare(text)
+        words = [_bare(w) for w in self.words if _bare(w)]
+        if not t or not words:
+            return False
+        if len(words) > 1 and "".join(words) in t:
+            return True
+        for w in sorted(words, key=len, reverse=True):
+            t = t.replace(w, "")
+        return not t
+
+    def _ask(self, messages, max_tokens, **kw):
+        """The reply as Qwen3-ASR writes it: 'language Chinese<asr_text>你好'."""
+        res = ASR_HOST.chat(self.model, messages, max_tokens=max_tokens, temperature=0.0, timeout=30,
+                            **dict(kw, full=True))
+        if kw.get("full"):
+            return res
+        msg = res["choices"][0]["message"]
+        text, tag = msg.get("content") or "", (msg.get("reasoning_content") or "").strip()
+        # the 1.7B model's file has the engine hand back "language Chinese" apart from the words
+        return f"{tag}<asr_text>{text}" if tag else text
 
     def _recheck(self, messages, expect, strict, heard):
         """The expected language to listen again as, or None to keep what was heard. Decided by
@@ -1838,11 +1894,11 @@ class WhisperASR:
         return self._run(audio16, "translate", language, True)[0]
 
 
-def load_asr(engine, device, status, game_mode=True, words=()):
+def load_asr(engine, device, status, game_mode=True, words=(), asr_model=None):
     gpu = None
     if engine == "qwen3" and device != "cpu":
         try:
-            gpu = Qwen3GpuASR(status, words)
+            gpu = Qwen3GpuASR(status, words, asr_model)
         except Exception as e:
             log("Qwen3-ASR on the GPU unavailable, using the CPU version:", traceback.format_exc())
             status(f"Qwen3-ASR couldn't use the GPU ({str(e)[:60]}) - using the CPU")
@@ -2020,8 +2076,12 @@ LLM_MODELS = {
     "qwen3-asr-0.6b": {"label": "Qwen3-ASR (GPU)", "repo": "ggml-org/Qwen3-ASR-0.6B-GGUF",
                        "file": "Qwen3-ASR-0.6B-Q8_0.gguf", "mmproj": "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
                        "mmproj_label": "audio reader", "size": "1 GB", "ctx": 2048},
+    "qwen3-asr-1.7b": {"label": "Qwen3-ASR 1.7B", "repo": "ggml-org/Qwen3-ASR-1.7B-GGUF",
+                       "file": "Qwen3-ASR-1.7B-Q8_0.gguf", "mmproj": "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+                       "mmproj_label": "audio reader", "size": "2.5 GB", "ctx": 2048},
 }
-ASR_MODEL = "qwen3-asr-0.6b"
+ASR_MODEL = "qwen3-asr-0.6b"      # the light one: every graphics card can run it next to a translator
+ASR_MODEL_BIG = "qwen3-asr-1.7b"  # mishears far less; about 2 GB more video memory (see best_asr_model)
 LLM_LOG = os.path.join(APP_DIR, "ai-engine.log")
 
 
@@ -2908,6 +2968,7 @@ def _user32():
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
         u.IsWindow.argtypes = [wintypes.HWND]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.IsWindowVisible.argtypes = u.IsIconic.argtypes = [wintypes.HWND]
         u.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD]
         _U32 = u
     return _U32
@@ -2948,6 +3009,36 @@ def show_window(win, visible):
         _user32().ShowWindow(_hwnd(win), SW_SHOWNOACTIVATE if visible else SW_HIDE)
     except Exception as e:
         log("ShowWindow failed:", e)
+
+
+def hide_from_screen(wins):
+    """Takes the windows that are showing off the screen without closing or minimising them, so they
+    aren't in a screenshot. Returns the ones it hid, for put_back_on_screen(). A minimised window isn't
+    in the way, and is left as it is."""
+    hidden = []
+    for win in wins:
+        try:
+            if sys.platform != "win32":
+                if win.state() == "normal":
+                    win.withdraw()
+                    hidden.append(win)
+                continue
+            u, hwnd = _user32(), _hwnd(win)
+            if u.IsWindowVisible(hwnd) and not u.IsIconic(hwnd):
+                u.ShowWindow(hwnd, SW_HIDE)
+                hidden.append(win)
+        except Exception as e:
+            log("Could not hide a window:", e)
+    return hidden
+
+
+def put_back_on_screen(wins):
+    for win in wins:
+        try:
+            if win.winfo_exists():
+                show_window(win, True)
+        except Exception as e:
+            log("Could not show a window again:", e)
 
 
 def game_safe(win, click_through=False):
@@ -3028,6 +3119,7 @@ class Overlay:
         self.shown = None  # are the layers on screen right now
 
         self.faded = self.user_hidden = False
+        self.paused = False  # off screen for a screenshot, whatever is said meanwhile
         self.last_activity = self._last_top = time.monotonic()
         self.lines = []      # finished lines: dicts {id, orig, lang, eng, needs, spk}
         self.spk_seen = set()  # speaker tags only appear once 2+ different voices have been heard
@@ -3083,7 +3175,7 @@ class Overlay:
         """Box see-through as set by the slider, text always solid. Both are taken off screen
         completely while nobody's talking or when hidden, so nothing sits over the game."""
         opacity = max(0.0, min(1.0, float(self.cfg["opacity"])))
-        visible = not (self.faded or self.user_hidden)
+        visible = not (self.faded or self.user_hidden or self.paused)
         locked = self.cfg["click_through"]
         game_safe(self.back, click_through=locked)
         game_safe(self.win, click_through=locked)  # its see-through text background is set by Tk
@@ -3095,10 +3187,16 @@ class Overlay:
         self.shown = visible
 
     def hide_now(self):
-        """Take both layers off screen right away (e.g. so they're not in a screenshot)."""
+        """Take both layers off screen right away so they're not in a screenshot. They stay off, even
+        if someone speaks, until show_again()."""
+        self.paused = True
         show_window(self.back, False)
         show_window(self.win, False)
         self.shown = False
+
+    def show_again(self):
+        self.paused = False
+        self.apply()
 
     def layout(self):
         """Box hugs the text (up to the max width) and stays anchored at its bottom-centre point."""
@@ -4950,10 +5048,21 @@ class App:
         return busy
 
     def _hide_for_shot(self):
-        """Make our own windows invisible for a moment so they're not in the screenshot."""
+        """Take all of LiveSubs off the screen - captions, this control panel, the history window - so
+        the screenshot shows what's behind them. _show_after_shot() puts them back."""
         self.close_screen_translation()  # e.g. the button was used while a translated screenshot was showing
         self.overlay.hide_now()
+        wins = [self.root]
+        if self.history_win and self.history_win.win.winfo_exists():
+            wins.append(self.history_win.win)
+        self._hidden_for_shot = hide_from_screen(wins)
         self.root.update()
+        time.sleep(0.06)  # Windows takes a moment to draw the screen without them
+
+    def _show_after_shot(self):
+        self.overlay.show_again()
+        put_back_on_screen(getattr(self, "_hidden_for_shot", []))
+        self._hidden_for_shot = []
 
     def start_full_shot(self):
         """Whole screen, no dragging and no focus change - safe mid-game."""
@@ -4961,14 +5070,13 @@ class App:
             return
         try:
             self._hide_for_shot()
-            time.sleep(0.05)
             image = grab_screen()
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Screenshot failed: {e}", "#d9534f")
             return
         finally:
-            self.overlay.apply()
+            self._show_after_shot()
         self._translate_image(image, (0, 0), True)
 
     def start_snip(self):
@@ -4982,7 +5090,7 @@ class App:
             if not self._snipping:
                 return
             self._snipping = False
-            self.overlay.apply()
+            self._show_after_shot()
             self.root.after(30, lambda: give_focus_back(game))
             if args:
                 image, box = args
@@ -5079,7 +5187,7 @@ class App:
             try:
                 say = lambda s: self.q.put(("status", s))  # noqa: E731
                 asr = load_asr(engine, dev, status=say, game_mode=self.cfg.get("game_mode", True),
-                               words=parse_words(self.cfg.get("words")))
+                               words=parse_words(self.cfg.get("words")), asr_model=best_asr_model(self.cfg))
                 if not self.gate:
                     try:
                         self.gate = SpeechGate(say)
@@ -5308,14 +5416,15 @@ def prepare():
     say("AI engine downloaded.")
     # Only what the default setup uses. Qwen3-VL (screenshots without the text reader) and the CPU copy of
     # Qwen3-ASR (no usable GPU) download by themselves if they're ever needed.
-    keys = [ASR_MODEL] + ([cfg["translator"]] if cfg["translator"] != "off" else [])
+    keys = asr_models(cfg) + ([cfg["translator"]] if cfg["translator"] != "off" else [])
     for key in keys:
         ensure_model(key, say)
     ensure_sensevoice(say)  # small: the stand-in if the graphics card can't run Qwen3-ASR
     say("AI models downloaded.")
 
     try:
-        asr = load_asr(cfg["engine"], cfg["device"], say, cfg.get("game_mode", True), parse_words(cfg.get("words")))
+        asr = load_asr(cfg["engine"], cfg["device"], say, cfg.get("game_mode", True), parse_words(cfg.get("words")),
+                       best_asr_model(cfg))
         say(f"Speech model ready: {asr.name} ({'GPU' if asr.device == 'cuda' else 'CPU'})")
         if asr.kind == "qwen3gpu":
             t0 = time.monotonic()

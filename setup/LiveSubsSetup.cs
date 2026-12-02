@@ -23,12 +23,12 @@ using System.Threading;
 [assembly: AssemblyTitle("LiveSubs setup")]
 [assembly: AssemblyProduct("LiveSubs")]
 [assembly: AssemblyDescription("Downloads and sets up LiveSubs")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
 
 static class LiveSubsSetup
 {
     const string Url = "https://github.com/ssw236/LiveSubs/archive/refs/heads/main.zip";
-    const long NeededBytes = 12L * 1024 * 1024 * 1024;  // the AI models are about 11 GB
+    const long NeededBytes = 15L * 1024 * 1024 * 1024;  // the AI models are about 14 GB
 
     // Python's official installer. 3.12.10 is the last Python 3.12 release with a Windows installer.
     const string PythonUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe";
@@ -132,7 +132,7 @@ static class LiveSubsSetup
     static string AskFolder()
     {
         string usual = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "LiveSubs");
-        Console.WriteLine(" LiveSubs will be put in this folder (it needs about 11 GB):");
+        Console.WriteLine(" LiveSubs will be put in this folder (it needs about 14 GB):");
         Console.WriteLine("   " + usual);
         Console.WriteLine();
         Console.Write(" Press Enter to use it, or type a different folder and press Enter: ");
@@ -150,7 +150,7 @@ static class LiveSubsSetup
             if (drive.AvailableFreeSpace < NeededBytes)
             {
                 Console.WriteLine(" Note: drive " + drive.Name + " has " + (drive.AvailableFreeSpace >> 30)
-                                  + " GB free, and LiveSubs needs about 11 GB.");
+                                  + " GB free, and LiveSubs needs about 14 GB.");
                 Console.WriteLine();
             }
         }
@@ -235,8 +235,8 @@ static class LiveSubsSetup
 
         Console.WriteLine();
         Console.WriteLine(" [3/4] Downloading and testing the AI engine and models...");
-        Console.WriteLine("        (first time: about 11 GB, or 7 GB on graphics cards with 12 GB or less, which get");
-        Console.WriteLine("         the smaller translator. If it gets interrupted, just run LiveSubs.exe again and it");
+        Console.WriteLine("        (first time: about 14 GB, or 7 GB on graphics cards with 12 GB or less, which get");
+        Console.WriteLine("         smaller AI models. If it gets interrupted, just run LiveSubs.exe again and it");
         Console.WriteLine("         carries on where it stopped.)");
         if (Run(py, "livesubs.pyw --prepare", folder) != 0)
             throw new Stop("Something went wrong - see the messages above for details.");

@@ -29,7 +29,7 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 
 - Windows 10 (version 2004 or newer) or Windows 11
 - A graphics card with 8 GB or more of video memory. NVIDIA cards work best; others may work.
-- About 11 GB of free disk space (7 GB on graphics cards with 12 GB or less, which get a smaller translator)
+- About 14 GB of free disk space (7 GB on graphics cards with 12 GB or less, which get smaller AI models)
 
 ## Install
 
@@ -66,7 +66,8 @@ the text, and right-click it for options.
 | `Ctrl+Alt+H` | Hide / show the captions |
 
 A translated screenshot appears where it was taken. Click it or press `Esc` to close it, and right-click
-it to copy the translation.
+it to copy the translation. LiveSubs takes its own windows off the screen while the screenshot is made, so
+you can translate what's behind them.
 
 Settings worth knowing:
 
