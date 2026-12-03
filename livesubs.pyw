@@ -108,6 +108,21 @@ def best_translator(cfg=None):
     return next((k for k in ("qwen3-14b", "qwen3-8b") if model_ready(k)), "qwen3-8b")
 
 
+def best_asr_model(cfg=None):
+    """Which Qwen3-ASR listens. The 1.7B one mishears far less when speech is fast, mumbled or squeezed
+    by a voice call (the 0.6B one writes 爸爸 for 宝宝, 矛盾 for "model"), and is as quick. It takes about
+    2 GB more video memory, so it's for graphics cards with more than 12 GB, and not for Game mode,
+    where that memory is the game's."""
+    cfg = cfg or {}
+    gb = gpu_memory_gb() or cfg.get("vram_gb") or 0
+    return ASR_MODEL_BIG if gb > BIG_CARD_GB and not cfg.get("game_mode", True) else ASR_MODEL
+
+
+def asr_models(cfg=None):
+    """Every Qwen3-ASR this PC can end up using, so switching Game mode never waits for a download."""
+    return list(dict.fromkeys([ASR_MODEL, best_asr_model(dict(cfg or {}, game_mode=False))]))
+
+
 def translator_choices(cfg=None):
     """What the Translator list shows: the translator for this graphics card, or off."""
     best = best_translator(cfg)
@@ -249,14 +264,18 @@ SCRIPT_FONTS = {
     "ne": "Nirmala UI", "si": "Nirmala UI", "am": "Ebrima", "my": "Myanmar Text",
 }
 
-# Things speech models "hear" in near-silence / music / breathing.
+# Never shown as a line of their own: hesitation sounds, and the sign-offs speech models "hear" in
+# near-silence / music / breathing (they learned from subtitled videos).
 JUNK = {
-    "thank you.", "thanks for watching!", "thank you for watching.", "thanks for watching.",
-    "you", "bye.", "please subscribe.", "subtitles by the amara.org community",
+    "thanks for watching!", "thank you for watching.", "thanks for watching.",
+    "please subscribe.", "subtitles by the amara.org community",
     "ご視聴ありがとうございました", "시청해주셔서 감사합니다", "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
-    "嗯", "啊", "呃", "哦", "唉", "嗯嗯", "음", "어", "아", "네", "うん", "ん", "え", "あ",
-    "yeah", "uh", "um", "hmm", "oh",
+    "嗯", "啊", "呃", "唉", "嗯嗯", "음", "어", "아", "うん", "ん", "え", "あ",
+    "uh", "um", "hmm", "ah", "mm",
 }
+# Real words that Whisper and SenseVoice also write for noise and silence, so from them they aren't
+# shown. Qwen3-ASR doesn't make them up: from it they are what someone said.
+NOISE_WORDS = {"thank you.", "you", "bye.", "yeah", "oh", "哦", "네"}
 
 DEFAULTS = {
     "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
@@ -265,7 +284,7 @@ DEFAULTS = {
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
     "click_through": False, "autostart": True, "pos": None,
-    "history": 2, "speakers": True, "layout_v": 2,
+    "history": 1, "speakers": True, "layout_v": 3,
     "game_mode": True, "target": "en", "both_ways": False,
     "usual_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
 }
@@ -291,19 +310,33 @@ VAD_URL = f"{_ASR_REL}/silero_vad.onnx"
 VAD_PATH = os.path.join(MODELS_DIR, "silero_vad.onnx")
 
 TRANSLATE_PROMPT = (
-    "You are a professional subtitle translator for streaming shows, anime, dramas, games and "
-    "livestreams. Translate the new line into English the way a native English speaker would "
-    "actually say it in that situation - NOT word-for-word.\n"
+    "You are a professional subtitle translator for live conversations (voice calls between friends, "
+    "couples and family) and for streams, shows and games. Translate the new line into English the way "
+    "a native English speaker would actually say it in that situation - NOT word-for-word.\n"
     "Rules:\n"
     "- Match the register exactly: casual stays casual, rude stays rude, cute stays cute, "
     "formal stays formal. Use contractions and everyday spoken English.\n"
     "- Turn slang, internet slang and idioms into the natural English equivalent. Never translate "
     "an idiom or slang term literally.\n"
-    "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
+    "- Keep swearing and insults at the same strength - don't censor or soften them, and write swear words "
+    "out in full, never with asterisks (never \"F***\").\n"
+    "- 我操 / 操 / 卧槽 / 我靠 on their own are an exclamation: \"Fuck!\", \"Holy shit!\" or \"What the fuck!\". "
+    "妈的 on its own is \"Damn!\" or \"Shit!\". Never write \"Fucking!\" on its own.\n"
+    "- In Mandarin, 他妈 / 他妈的 / 特么 dropped into a sentence is swearing (\"fucking\", \"damn\"), not "
+    "anyone's mother: never write \"his mom\" for it, and never leave it untranslated. It is a mother only "
+    "when the line is plainly about a parent (他妈妈来了, 他妈是医生, 他妈说...). And 头大 (看得我头大) "
+    "is about something being a headache to deal with, not about the size of a head.\n"
+    "- 骚 said about a person (你好骚, 笑起来很骚) between friends or partners means flirty, cheeky or naughty - "
+    "never \"annoying\" and never \"sly\".\n"
+    "- Count Chinese numbers carefully: 万 is ten thousand and 亿 is a hundred million, so 三万 is 30,000, "
+    "十五万 is 150,000, 三百万 is 3 million. Never change the amount.\n"
+    "- 就 before a verb usually means \"just\" (我就说… is \"I just said…\"), and a word the speaker is "
+    "quoting stays a quote.\n"
     "- Drop filler and honorific noise that sounds unnatural in English (e.g. 啊/嘛/吧, 요/죠, ね/よ) "
     "but keep the feeling it adds.\n"
-    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines and "
-    "say it the way English would. Katakana words are often English loanwords (ゲーム = game) or names: "
+    "- Chinese, Japanese and Korean often leave out who is doing what: work it out from the earlier lines "
+    "(the new line often carries on from the one before it) and say it the way English would. "
+    "没把你放(在)心上 is about someone not caring about you or not taking you seriously. Katakana words are often English loanwords (ゲーム = game) or names: "
     "use the English word or the name.\n"
     "- If a Japanese line is only a word or two, translate just that (はい -> \"Yeah.\", おはよう -> "
     "\"Morning!\", 上手 -> \"You're good!\"). Don't fill in what it might mean from the earlier lines.\n"
@@ -338,8 +371,11 @@ TRANSLATE_PROMPT_ANY = (
     "formal stays formal. Use everyday spoken {short}.\n"
     "- Turn slang, internet slang and idioms into the natural {short} equivalent. Never translate "
     "an idiom or slang term literally.\n"
-    "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
-    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
+    "- Keep swearing and insults at the same strength - don't censor or soften them, and write swear words "
+    "out in full, never with asterisks.\n"
+    "- Count Chinese and Japanese numbers carefully: 万 is ten thousand and 亿 is a hundred million. Never "
+    "change the amount.\n"
+    "- Chinese, Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
     "- If a Japanese line is only a word or two, translate just that. Don't fill in what it might mean "
     "from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong words, homophones or "
@@ -519,6 +555,9 @@ def load_settings():
     if saved and saved.get("layout_v", 1) < 2:  # older versions saved a much bigger caption box
         cfg.update(font=min(cfg["font"], 20), width=min(cfg["width"], 0.5),
                    history=min(cfg["history"], 2), layout_v=2)
+    if saved and saved.get("layout_v", 1) < 3:  # one line at a time: the one before goes when a new one starts
+        cfg["history"] = 1
+    cfg["layout_v"] = 3
     return cfg
 
 
@@ -532,9 +571,18 @@ def save_settings(cfg):
         log("Could not save settings:", e)
 
 
-def is_junk(text):
-    t = re.sub(r"[\s。，、！？!?,.…~～\-·]+", "", text.lower())
-    return not t or t in {re.sub(r"[\s。，、！？!?,.…~～\-·]+", "", j) for j in JUNK}
+def _bare(text):
+    return re.sub(r"[\s。，、！？!?,.…~～\-·]+", "", text.lower())
+
+
+_JUNK_BARE = {_bare(j) for j in JUNK}
+_NOISE_WORDS_BARE = {_bare(j) for j in NOISE_WORDS}
+
+
+def is_junk(text, noise_words=True):
+    """noise_words=False: the speech model doesn't write "you" or "oh" for noise, so those are kept."""
+    t = _bare(text)
+    return not t or t in _JUNK_BARE or (noise_words and t in _NOISE_WORDS_BARE)
 
 
 _PUNCT = re.compile(r"[\s。，、！？!?,.…~～\-·:：;；\"'“”‘’()（）]+")
@@ -646,10 +694,16 @@ def caption_target(text, lang, cfg, trust=False):
     return None
 
 
-def runaway_text(text):
-    """Speech models occasionally get stuck repeating themselves; such output can't be trusted."""
-    t = _PUNCT.sub("", text)
-    return bool(re.search(r"(.{2,12}?)\1{4,}", t))
+def runaway_text(text, seconds):
+    """Speech models occasionally get stuck repeating themselves; such output can't be trusted.
+    People repeat themselves too ("no, no, no, no, no, no - I mean..."), so a line only counts as
+    stuck when the repeats are most of it, and there are more of them than anyone says in a row
+    or than fit in the time."""
+    t = _PUNCT.sub("", text).lower()
+    m = re.search(r"(.{2,12}?)\1{4,}", t)
+    if not m or len(m.group(0)) * 2 <= len(t):
+        return False
+    return len(m.group(0)) >= 8 * len(m.group(1)) or len(m.group(0)) > 8 + 12 * seconds
 
 
 def parse_words(raw):
@@ -845,8 +899,56 @@ def audio_sessions():
         facts = _proc_facts(pid)
         if facts:
             out[pid] = facts[0]
-    for pid in set(_PROC_FACTS) - pids:  # programs that have stopped playing sound or closed
-        _PROC_FACTS.pop(pid, None)
+    return out
+
+
+_SNAPSHOT = None
+
+
+def _snapshot_tools():
+    """Builds (once) the ctypes bindings for listing running programs."""
+    global _SNAPSHOT
+    if _SNAPSHOT:
+        return _SNAPSHOT
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_void_p), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", ctypes.c_long), ("flags", wintypes.DWORD),
+                    ("exe", wintypes.WCHAR * 260)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _SNAPSHOT = (k32, Entry, ctypes, wintypes.HANDLE(-1).value)
+    return _SNAPSHOT
+
+
+def running_programs():
+    """{pid: exe name} of every program running, from one Windows snapshot (a few ms).
+    Empty if Windows wouldn't give one."""
+    out = {}
+    try:
+        k32, Entry, ctypes, invalid = _snapshot_tools()
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == invalid:
+            return out
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(entry)
+            ref = ctypes.byref(entry)
+            more = k32.Process32FirstW(snap, ref)
+            while more:
+                out[entry.pid] = entry.exe
+                more = k32.Process32NextW(snap, ref)
+        finally:
+            k32.CloseHandle(snap)
+    except Exception as e:
+        log("Could not list running programs:", e)
     return out
 
 
@@ -1086,23 +1188,41 @@ class AppMixCapture:
         threading.Thread(target=self._manage, daemon=True).start()
         threading.Thread(target=self._mix, daemon=True).start()
 
-    def _wanted(self, sessions):
-        me = os.getpid()
-        pids = {pid for pid, name in sessions.items()
-                if pid != me and ((_app_key(name) in self.apps) == (self.mode == "include"))}
-        # an app's helper processes are captured with their parent - don't record them twice
+    def _wanted(self):
+        """{pid: exe name} of the programs to capture. Each is captured together with its helper
+        programs, so only the top one of a family is listed."""
+        running = running_programs()
+        if self.mode == "include" and running:
+            # Every chosen app that's running, whether or not it's playing anything yet. Apps open and
+            # close their sound output as they need it (Discord's does for videos and streams), and
+            # an app only noticed once it's playing has already lost its first second or two.
+            sessions = {}
+            pids = {pid: name for pid, name in running.items() if _app_key(name) in self.apps}
+        else:
+            sessions = audio_sessions()
+            pids = {pid: name for pid, name in sessions.items()
+                    if (_app_key(name) in self.apps) == (self.mode == "include")}
+        # For the same reason, a program that's being listened to stays listened to until it closes,
+        # not just until it goes quiet.
+        for pid, s in self.streams.items():
+            still_there = _app_key(running.get(pid)) == _app_key(s.name) if running else pid in sessions
+            if pid not in pids and not s.failed and still_there:
+                pids[pid] = s.name
+        pids.pop(os.getpid(), None)
         out = {}
-        for pid in pids:
+        for pid, name in pids.items():
             facts = _proc_facts(pid, parents=True)
-            if not (facts and facts[1] & pids):
-                out[pid] = sessions[pid]
+            if not (facts and facts[1] & pids.keys()):
+                out[pid] = name
+        for pid in set(_PROC_FACTS) - pids.keys() - sessions.keys():  # closed, or nothing to do with us
+            _PROC_FACTS.pop(pid, None)
         return out
 
     def _manage(self):
         _com_init()
         while not self.stop_evt.is_set():
             try:
-                wanted = self._wanted(audio_sessions())
+                wanted = self._wanted()
                 now = time.monotonic()
                 for pid in list(self.streams):
                     s = self.streams[pid]
@@ -1459,9 +1579,18 @@ def close_japanese_spaces(text):
     return re.sub(f"(?<=[0-9]) +(?=[{_JA_CHARS}])", "", text)
 
 
+def speech_units(text):
+    """Roughly how many syllables a line has, whatever it's written in: one for each Chinese character,
+    kana or Korean block, and one for each group of vowels in a word written in Latin letters."""
+    east = len(re.findall("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
+    latin = sum(max(1, len(re.findall(r"[aeiouy]+", w.lower()))) for w in re.findall(r"[A-Za-z']+", text))
+    return east + latin + len(re.findall(r"\d", text))
+
+
 def trusted_asr_text(text, seconds):
     """Qwen3-ASR output, or '' when there was no real speech or it can't be trusted."""
-    if text.lower() in ("language", "language none") or is_junk(text) or runaway_text(text):
+    if text.lower() in ("language", "language none") or is_junk(text, noise_words=False) or runaway_text(
+            text, seconds):
         return ""
     if len(text) > 40 + seconds * 25:  # far more text than anyone can say in that time
         return ""
@@ -1538,14 +1667,25 @@ class Qwen3GpuASR:
     live_step = 0.4
     refiner = None
 
-    def __init__(self, status, words=()):
-        if not model_ready(ASR_MODEL):
-            ensure_model(ASR_MODEL, status)  # ~1 GB, first time only
-        status("Loading Qwen3-ASR on the GPU...")
-        ASR_HOST.use(ASR_MODEL, status)
+    def __init__(self, status, words=(), model=None):
         self.words = [w.replace(",", " ") for w in words]
         self.failures = 0
-        self.listen(np.zeros(WHISPER_SR, np.float32), raise_errors=True)  # warm-up: the engine answers
+        for key in dict.fromkeys([model or ASR_MODEL, ASR_MODEL]):
+            try:
+                if not model_ready(key):
+                    ensure_model(key, status)  # 1 GB (2.5 GB for the 1.7B one), first time only
+                status("Loading Qwen3-ASR on the GPU...")
+                ASR_HOST.use(key, status)
+                self.model = key
+                self.listen(np.zeros(WHISPER_SR, np.float32), raise_errors=True, quiet=True)  # warm-up: it answers
+                break
+            except Exception as e:
+                if key == ASR_MODEL:
+                    raise
+                # couldn't be downloaded, or the video memory is full: the light one still listens
+                log(f"{LLM_MODELS[key]['label']} unavailable ({e}), using the lighter Qwen3-ASR")
+        if self.model == ASR_MODEL_BIG:
+            self.name = "Qwen3-ASR 1.7B"
 
     # On auto-detect, speech heard as a language that isn't expected is kept only if Qwen3-ASR is at
     # least 100 times surer of it than of every expected language (log-odds difference)
@@ -1566,17 +1706,35 @@ class Qwen3GpuASR:
             messages.append({"role": "system", "content": ", ".join(self.words)})
         messages.append({"role": "user", "content": [
             {"type": "input_audio", "input_audio": {"data": wav_base64(audio16), "format": "wav"}}]})
-        try:
-            text, lang = parse_qwen3_asr(self._ask(messages, max_tokens))
+        def hear(msgs):
+            text, lang = parse_qwen3_asr(self._ask(msgs, max_tokens))
             if expect and text and lang and lang not in expect:
-                redo = self._recheck(messages, expect, strict, lang)
+                redo = self._recheck(msgs, expect, strict, lang)
                 if redo:
                     # the reply starts the way Qwen3-ASR's own "language=" option makes it start
-                    reply = self._ask(messages + [{"role": "assistant",
-                                                   "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
+                    reply = self._ask(msgs + [{"role": "assistant",
+                                               "content": f"language {QWEN3_FORCE[redo]}<asr_text>"}], max_tokens)
                     if not quiet:
                         log(f"  heard as {LANG_NAME.get(lang, lang)}, listened again as {LANG_NAME[redo]}")
                     text, lang = plain_asr_text(reply), redo
+            return text, lang
+
+        try:
+            text, lang = hear(messages)
+            # For a sound it can't make out, Qwen3-ASR sometimes writes out the Custom words it was given,
+            # as they are or in the language being spoken ("Stanley, Labubu, Valorant." / "斯坦利，拉布布，
+            # 《Valorant》。"). Asked again without the list, it writes what it heard.
+            if self.words and text:
+                recited = self._recites_list(text)
+                if recited or self._only_custom_words(text) or (not quiet and seconds <= self.CHECK_WORDS_UP_TO):
+                    # A finished short line, and any line that is nothing but Custom words, is also heard
+                    # without the list. The list is there to spell what was said, not to add to it: its
+                    # version is kept only if it isn't longer than what was heard without it.
+                    plain, plain_lang = hear(messages[1:])
+                    if recited or speech_units(text) > speech_units(trusted_asr_text(plain, seconds)) * 4 / 3:
+                        if not quiet:
+                            log(f"  with the Custom words {text[:60]!r}, without them {plain[:60]!r}: kept the second")
+                        text, lang = plain, plain_lang
             self.failures = 0
         except Exception as e:
             if raise_errors:
@@ -1587,11 +1745,42 @@ class Qwen3GpuASR:
                 ASR_HOST.stop()
                 self.failures = 0
             return "", ""
-        return trusted_asr_text(text, seconds), lang
+        kept = trusted_asr_text(text, seconds)
+        if text and not kept and not quiet:  # in the log, so a line that never showed can be traced
+            log(f"  heard, not shown (a hesitation sound, or not believable): {text[:80]!r}")
+        return kept, lang
 
-    @staticmethod
-    def _ask(messages, max_tokens, **kw):
-        return ASR_HOST.chat(ASR_MODEL, messages, max_tokens=max_tokens, temperature=0.0, timeout=30, **kw)
+    # Lines up to this many seconds are also heard without the Custom words (one more listen, about 0.1 s)
+    CHECK_WORDS_UP_TO = 3.0
+
+    def _recites_list(self, text):
+        """Is the line the list of Custom words read out - as it was typed, or put into the language
+        being spoken (as many items as the list, and about as long)?"""
+        t = _bare(text)
+        words = [_bare(w) for w in self.words if _bare(w)]
+        if not t or len(words) < 2:
+            return False
+        if "".join(words) in t:
+            return True
+        items = [i for i in re.split(r"[，,、;；]", text) if _bare(i)]
+        return len(items) == len(words) and abs(speech_units(text) - speech_units(" ".join(self.words))) <= 2
+
+    def _only_custom_words(self, text):
+        t = _bare(text)
+        for w in sorted((_bare(w) for w in self.words if _bare(w)), key=len, reverse=True):
+            t = t.replace(w, "")
+        return not t
+
+    def _ask(self, messages, max_tokens, **kw):
+        """The reply as Qwen3-ASR writes it: 'language Chinese<asr_text>你好'."""
+        res = ASR_HOST.chat(self.model, messages, max_tokens=max_tokens, temperature=0.0, timeout=30,
+                            **dict(kw, full=True))
+        if kw.get("full"):
+            return res
+        msg = res["choices"][0]["message"]
+        text, tag = msg.get("content") or "", (msg.get("reasoning_content") or "").strip()
+        # the 1.7B model's file has the engine hand back "language Chinese" apart from the words
+        return f"{tag}<asr_text>{text}" if tag else text
 
     def _recheck(self, messages, expect, strict, heard):
         """The expected language to listen again as, or None to keep what was heard. Decided by
@@ -1749,11 +1938,30 @@ class WhisperASR:
         return self._run(audio16, "translate", language, True)[0]
 
 
-def load_asr(engine, device, status, game_mode=True, words=()):
+def check_speech_package():
+    """A setup closed halfway through its packages step can leave sherpa-onnx (the voice detector, speaker
+    colours and SenseVoice) without the engine library it needs. Loading it then closes LiveSubs on the
+    spot with nothing on screen, so say what's wrong instead."""
+    if sys.platform != "win32":
+        return
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec("sherpa_onnx")  # (finds it without loading it)
+        lib = os.path.join(os.path.dirname(spec.origin), "lib")
+    except Exception:
+        return
+    if os.path.isdir(lib) and not os.path.exists(os.path.join(lib, "onnxruntime.dll")):
+        raise RuntimeError("A speech package is damaged (a setup was interrupted). "
+                           "Close LiveSubs and run LiveSubs.exe - it repairs it.")
+
+
+def load_asr(engine, device, status, game_mode=True, words=(), asr_model=None):
+    check_speech_package()
     gpu = None
     if engine == "qwen3" and device != "cpu":
         try:
-            gpu = Qwen3GpuASR(status, words)
+            gpu = Qwen3GpuASR(status, words, asr_model)
         except Exception as e:
             log("Qwen3-ASR on the GPU unavailable, using the CPU version:", traceback.format_exc())
             status(f"Qwen3-ASR couldn't use the GPU ({str(e)[:60]}) - using the CPU")
@@ -1931,8 +2139,12 @@ LLM_MODELS = {
     "qwen3-asr-0.6b": {"label": "Qwen3-ASR (GPU)", "repo": "ggml-org/Qwen3-ASR-0.6B-GGUF",
                        "file": "Qwen3-ASR-0.6B-Q8_0.gguf", "mmproj": "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
                        "mmproj_label": "audio reader", "size": "1 GB", "ctx": 2048},
+    "qwen3-asr-1.7b": {"label": "Qwen3-ASR 1.7B", "repo": "ggml-org/Qwen3-ASR-1.7B-GGUF",
+                       "file": "Qwen3-ASR-1.7B-Q8_0.gguf", "mmproj": "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+                       "mmproj_label": "audio reader", "size": "2.5 GB", "ctx": 2048},
 }
-ASR_MODEL = "qwen3-asr-0.6b"
+ASR_MODEL = "qwen3-asr-0.6b"      # the light one: every graphics card can run it next to a translator
+ASR_MODEL_BIG = "qwen3-asr-1.7b"  # mishears far less; about 2 GB more video memory (see best_asr_model)
 LLM_LOG = os.path.join(APP_DIR, "ai-engine.log")
 
 
@@ -2244,6 +2456,25 @@ def parse_translation(text, original, alt=None):
     return fixed, eng
 
 
+_BLEEPED = re.compile(r"\b([FfSsBb])\*{1,4}([a-z']*)")
+
+
+def uncensor(text):
+    """Swear words the translator wrote with asterisks anyway (F***, f***ing, s**t, b***h), written out:
+    swearing is kept as it was said."""
+    def full(m):
+        first, rest = m.group(1), m.group(2)
+        base = {"f": "uck", "s": "hit", "b": "itch"}[first.lower()]
+        if first.lower() == "s" and rest.startswith("ty"):
+            return first + "hitty" + rest[2:]
+        for k in range(len(rest), 0, -1):  # letters after the stars that are the end of the word itself
+            if base.endswith(rest[:k]):
+                rest = rest[k:]
+                break
+        return first + base + rest
+    return _BLEEPED.sub(full, text)
+
+
 def english_so_far(text):
     """The translation part of a reply that's still streaming in."""
     text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S).lstrip()
@@ -2319,6 +2550,67 @@ def clearly_english(text):
     return any(w in ENGLISH_COMMON and w not in AMBIGUOUS_WORDS for w in words) and looks_english(text)
 
 
+_CN_DIGITS = dict(zip("零〇一二两三四五六七八九", (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+# An amount written with Chinese units (三万, 十五万, 1.5万, 两千五): it starts with a digit (or 十), so 千万
+# ("by all means"), 万一 ("in case") and 百分之 aren't taken for amounts.
+_CN_NUMBER = re.compile(r"(?:[0-9]+(?:\.\d+)?|[零〇一二两三四五六七八九十])[零〇一二两三四五六七八九十百千万亿0-9]*")
+
+
+def chinese_number(text):
+    """'三万' -> 30000, '十五万' -> 150000, '两千五' -> 2500, '1.5万' -> 15000. None if it isn't one amount
+    (two digits in a row, as in 两三万: 'twenty or thirty thousand')."""
+    total = wan = section = 0
+    num, last_unit, after_unit = None, None, False
+    for tok in re.findall(r"[0-9]+(?:\.\d+)?|.", text):
+        if tok[0].isdigit() or tok in _CN_DIGITS:
+            if tok in ("零", "〇"):
+                after_unit = False  # 一千零五: the 零 only holds a place
+                continue
+            if num is not None:
+                return None
+            num = float(tok) if tok[0].isdigit() else _CN_DIGITS[tok]
+        elif tok in ("十", "百", "千"):
+            unit = {"十": 10, "百": 100, "千": 1000}[tok]
+            section += (1 if num is None else num) * unit
+            num, last_unit, after_unit = None, unit, True
+        elif tok == "万":
+            wan = (section + (num or 0)) * 10 ** 4 or 10 ** 4
+            section, num, last_unit, after_unit = 0, None, 10 ** 4, True
+        elif tok == "亿":
+            total = (total + wan + section + (num or 0)) * 10 ** 8 or 10 ** 8
+            wan = section = 0
+            num, last_unit, after_unit = None, 10 ** 8, True
+        else:
+            return None
+    if num is not None and after_unit and last_unit and last_unit >= 100:
+        num *= last_unit // 10  # 三万五 is 35,000 and 两千五 is 2,500: the unit after the last digit is left out
+    value = total + wan + section + (num or 0)
+    return int(value) if value == int(value) else value
+
+
+def number_notes(text):
+    """'这个三万，那个两千五' -> ['三万 = 30,000', '两千五 = 2,500']: amounts with Chinese units, worked out here
+    because the translator sometimes gets them wrong (三万 as 'three thousand')."""
+    notes = []
+    for m in _CN_NUMBER.finditer(text):
+        word = m.group(0)
+        if not re.search("[百千万亿]", word):
+            continue
+        value = chinese_number(word)
+        if value and not any(n.startswith(word + " = ") for n in notes):
+            notes.append(f"{word} = {value:,}")
+    return notes
+
+
+class _Superseded(Exception):
+    """A preview translation stopped part-way: a finished line needs the translator now."""
+
+
+def _same_words(text):
+    """A line as the translator sees it: the same with or without a full stop or comma at the end."""
+    return text.strip().rstrip("。.，,、 ")
+
+
 class Translator(threading.Thread):
     """Translates in the background so subtitles never wait on it.
     Finished lines come first; when idle it previews the line still being spoken."""
@@ -2334,6 +2626,21 @@ class Translator(threading.Thread):
         self.preview_slot = None           # (utt_id, text, lang) - newest partial only
         self.previewed = {}                # utt_id -> text length last previewed
         self.finished = collections.deque(maxlen=20)
+        # Previews of lines whose last words were already heard: when the finished line turns out to be
+        # those same words, after the same earlier lines, its translation is ready at once.
+        self.ready = collections.OrderedDict()
+
+    def _key(self, text, lang, target):
+        return _same_words(text), lang, target, tuple(self.history)
+
+    def _waiting_line(self):
+        """The finished line next in the queue: (key, can it use a preview), or None when there is none."""
+        with self.inbox.mutex:
+            if not self.inbox.queue:
+                return None
+            _, text, lang, alt, fix, target = self.inbox.queue[0]
+        plain = not alt and not ((lang in FIX_LANGS) if fix is None else fix)
+        return self._key(text, lang, target), plain
 
     def prepare(self, status=log):
         """Load the translation model onto the GPU (call from a thread). Returns an error or None."""
@@ -2367,6 +2674,9 @@ class Translator(threading.Thread):
         user = f"Earlier lines:\n{ctx}\n\nNew line ({LANG_NAME.get(lang, lang)}{mixed}):\n{text}"
         if alt:
             user += f"\n\nA second speech recognizer heard the same line as:\n{alt}"
+        notes = number_notes(text) if lang in ("zh", "yue", "ja") else []
+        if notes:
+            user += "\n\nAmounts said in the new line (worked out for you; keep them in the subtitle): " + "; ".join(notes)
         return [{"role": "system", "content": system + reply_format(target, fix)},
                 {"role": "user", "content": user + "\n/no_think"}]
 
@@ -2377,6 +2687,8 @@ class Translator(threading.Thread):
 
         def stream(acc):
             eng = english_so_far(acc)
+            if target == "en":
+                eng = uncensor(eng)
             if eng and eng != last[0]:
                 last[0] = eng
                 on_english(eng)
@@ -2384,7 +2696,8 @@ class Translator(threading.Thread):
         reply = HOST.chat(self.cfg["translator"], self._messages(text, lang, context, fix, alt, target),
                           max_tokens=250 if fix else 120, temperature=0.3, timeout=60,
                           on_text=stream if on_english else None)
-        return parse_translation(reply, text, alt)
+        fixed, eng = parse_translation(reply, text, alt)
+        return fixed, (uncensor(eng) if target == "en" and eng else eng)
 
     def submit(self, line_id, text, lang, alt=None, fix=None, target="en"):
         """alt: how a second recognizer heard the line. fix: also ask for a corrected original.
@@ -2415,12 +2728,29 @@ class Translator(threading.Thread):
         self.previewed[utt_id] = len(text)
         if len(self.previewed) > 50:
             self.previewed.pop(next(iter(self.previewed)))
+        key = self._key(text, lang, target)
+
+        def give_way(_):
+            # A finished line is waiting: it doesn't wait for this preview, unless it is these very words
+            # (then this translation is its translation, and is nearly done).
+            waiting = self._waiting_line()
+            if waiting and waiting != (key, True):
+                raise _Superseded
+
         try:
-            _, eng = self.translate_text(text, lang, list(self.history), fix=False, target=target)
-            if eng and utt_id not in self.finished:
-                self.out.put(("live_eng", utt_id, eng))
+            _, eng = self.translate_text(text, lang, list(self.history), on_english=give_way, fix=False,
+                                         target=target)
+        except _Superseded:
+            return
         except Exception as e:
             log("Preview translation failed:", e)
+            return
+        if eng:
+            self.ready[key] = eng
+            while len(self.ready) > 8:
+                self.ready.popitem(last=False)
+            if utt_id not in self.finished:
+                self.out.put(("live_eng", utt_id, eng))
 
     def run(self):
         while True:
@@ -2436,10 +2766,16 @@ class Translator(threading.Thread):
                 if not self.ready_model or self.ready_model != self.cfg["translator"]:
                     continue
                 t0 = time.monotonic()
-                fixed, eng = self.translate_text(
-                    text, lang, list(self.history), fix=fix, alt=alt, target=target,
-                    on_english=lambda e: self.out.put(("translating", line_id, e)))
-                log(f"  -> {fixed} | {eng}  ({(time.monotonic() - t0) * 1000:.0f} ms)")
+                plain = not alt and not ((lang in FIX_LANGS) if fix is None else fix)
+                early = self.ready.pop(self._key(text, lang, target), None) if plain else None
+                if early:  # these words were translated while they were being said
+                    eng = early
+                    log(f"  -> {fixed} | {eng}  (translated while it was being said)")
+                else:
+                    fixed, eng = self.translate_text(
+                        text, lang, list(self.history), fix=fix, alt=alt, target=target,
+                        on_english=lambda e: self.out.put(("translating", line_id, e)))
+                    log(f"  -> {fixed} | {eng}  ({(time.monotonic() - t0) * 1000:.0f} ms)")
                 if eng:
                     self.out.put(("translated", line_id, eng, fixed))
             except Exception as e:
@@ -2454,6 +2790,9 @@ class Translator(threading.Thread):
 class Listener(threading.Thread):
     MAX_SEG = 10.0     # seconds: a line longer than this is split at its most recent pause
     MIN_SPEECH = 0.25  # seconds of detected voice a line needs to count at all
+    # Qwen3-ASR hears a click or blip as nothing, so with it a line can be as short as a one-syllable
+    # answer ("对", "好", "yeah"), which is only 0.1-0.2 s of detected voice.
+    MIN_SPEECH_QWEN3 = 0.1
 
     def __init__(self, asr, translator, cfg, out_q, speakers=None, gate=None):
         super().__init__(daemon=True)
@@ -2717,7 +3056,7 @@ class Listener(threading.Thread):
             st["chunks"] = rest
             st["voiced"] = any(sp for _, sp in rest)
             st["quiet"] = 0
-            if voice < self.MIN_SPEECH:  # a click or blip, not a line
+            if voice < (self.MIN_SPEECH_QWEN3 if self.asr.kind == "qwen3gpu" else self.MIN_SPEECH):  # a click or blip
                 if self.utt_id is not None:
                     self.out.put(("dropped", self.utt_id))
                     self.utt_id = None
@@ -2814,8 +3153,10 @@ def _user32():
                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
         u.GetForegroundWindow.restype = wintypes.HWND
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
         u.IsWindow.argtypes = [wintypes.HWND]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.IsWindowVisible.argtypes = u.IsIconic.argtypes = [wintypes.HWND]
         u.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD]
         _U32 = u
     return _U32
@@ -2858,6 +3199,36 @@ def show_window(win, visible):
         log("ShowWindow failed:", e)
 
 
+def hide_from_screen(wins):
+    """Takes the windows that are showing off the screen without closing or minimising them, so they
+    aren't in a screenshot. Returns the ones it hid, for put_back_on_screen(). A minimised window isn't
+    in the way, and is left as it is."""
+    hidden = []
+    for win in wins:
+        try:
+            if sys.platform != "win32":
+                if win.state() == "normal":
+                    win.withdraw()
+                    hidden.append(win)
+                continue
+            u, hwnd = _user32(), _hwnd(win)
+            if u.IsWindowVisible(hwnd) and not u.IsIconic(hwnd):
+                u.ShowWindow(hwnd, SW_HIDE)
+                hidden.append(win)
+        except Exception as e:
+            log("Could not hide a window:", e)
+    return hidden
+
+
+def put_back_on_screen(wins):
+    for win in wins:
+        try:
+            if win.winfo_exists():
+                show_window(win, True)
+        except Exception as e:
+            log("Could not show a window again:", e)
+
+
 def game_safe(win, click_through=False):
     """No focus, no taskbar button, not in Alt+Tab; optionally lets clicks pass through."""
     if sys.platform != "win32":
@@ -2885,6 +3256,66 @@ def set_window_alpha(win, alpha):
         _user32().SetLayeredWindowAttributes(_hwnd(win), 0, max(0, min(255, round(alpha * 255))), 0x2)  # LWA_ALPHA
     except Exception as e:
         log("Window transparency failed:", e)
+
+
+# --------------------------------------------------------------------------
+# One LiveSubs at a time: a second copy would load the AI models a second time, which is more than the
+# graphics card holds, and everything slows down.
+# --------------------------------------------------------------------------
+ONE_AT_A_TIME = "Local\\LiveSubs.OneAtATime"  # ("Local": one per person signed in to the PC)
+
+
+class OnlyOne:
+    """The first LiveSubs holds a Windows mutex for as long as it runs (Windows lets go of it by itself
+    if LiveSubs crashes). A LiveSubs opened after it finds the mutex taken, asks the first one to show its
+    window, and closes again before loading anything."""
+
+    def __init__(self, name=None):
+        self.first, self._mutex, self._show = True, None, None
+        if sys.platform != "win32":
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        name = name or ONE_AT_A_TIME
+        k = self._k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.restype = k.CreateEventW.restype = wintypes.HANDLE
+        k.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k.WaitForSingleObject.restype = wintypes.DWORD
+        k.SetEvent.argtypes = [wintypes.HANDLE]
+        try:
+            self._show = k.CreateEventW(None, False, False, name + ".Show")  # (opens it if it's there already)
+            self._mutex = k.CreateMutexW(None, True, name)
+            if self._mutex and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: someone else made it
+                try:
+                    _user32().AllowSetForegroundWindow(0xFFFFFFFF)  # let the first one come to the front
+                except Exception:
+                    pass
+                if self._show:
+                    k.SetEvent(self._show)
+                # Still running after a moment: leave it to that one. If it was just closing (or had been
+                # ended), the mutex comes free and this LiveSubs is the one that runs.
+                self.first = k.WaitForSingleObject(self._mutex, 2500) in (0, 0x80)
+        except Exception as e:  # never a reason not to start
+            log("Couldn't check whether LiveSubs is already running:", e)
+
+    def opened_again(self):
+        """Has someone opened LiveSubs again since this was last asked?"""
+        return bool(self.first and self._show and self._k.WaitForSingleObject(self._show, 0) == 0)
+
+
+def bring_to_front(win):
+    """Un-minimise a window and put it in front."""
+    try:
+        if win.state() == "iconic":
+            win.deiconify()
+        win.lift()
+        if sys.platform == "win32":
+            _user32().SetForegroundWindow(_hwnd(win))
+    except Exception as e:
+        log("Could not bring the window to the front:", e)
 
 
 def foreground_window():
@@ -2936,6 +3367,7 @@ class Overlay:
         self.shown = None  # are the layers on screen right now
 
         self.faded = self.user_hidden = False
+        self.paused = False  # off screen for a screenshot, whatever is said meanwhile
         self.last_activity = self._last_top = time.monotonic()
         self.lines = []      # finished lines: dicts {id, orig, lang, eng, needs, spk}
         self.spk_seen = set()  # speaker tags only appear once 2+ different voices have been heard
@@ -2991,7 +3423,7 @@ class Overlay:
         """Box see-through as set by the slider, text always solid. Both are taken off screen
         completely while nobody's talking or when hidden, so nothing sits over the game."""
         opacity = max(0.0, min(1.0, float(self.cfg["opacity"])))
-        visible = not (self.faded or self.user_hidden)
+        visible = not (self.faded or self.user_hidden or self.paused)
         locked = self.cfg["click_through"]
         game_safe(self.back, click_through=locked)
         game_safe(self.win, click_through=locked)  # its see-through text background is set by Tk
@@ -3003,10 +3435,16 @@ class Overlay:
         self.shown = visible
 
     def hide_now(self):
-        """Take both layers off screen right away (e.g. so they're not in a screenshot)."""
+        """Take both layers off screen right away so they're not in a screenshot. They stay off, even
+        if someone speaks, until show_again()."""
+        self.paused = True
         show_window(self.back, False)
         show_window(self.win, False)
         self.shown = False
+
+    def show_again(self):
+        self.paused = False
+        self.apply()
 
     def layout(self):
         """Box hugs the text (up to the max width) and stays anchored at its bottom-centre point."""
@@ -3102,10 +3540,15 @@ class Overlay:
         wait = max(0, int((0.12 - (time.monotonic() - getattr(self, "_last_draw", 0))) * 1000))
         self._redraw_job = self.win.after(wait, self._draw_now)
 
+    def _current(self):
+        """The finished lines that belong on screen: not the ones that were there when the captions last
+        went away. Those are from an earlier moment of the conversation and don't come back."""
+        return [ln for ln in self.lines if not ln.get("gone")]
+
     def _signature(self):
         keep = int(self.cfg.get("history", 2))
         lines = tuple((ln["id"], ln["orig"], ln.get("eng"), ln.get("done"), ln.get("spk"))
-                      for ln in self.lines[-keep:])
+                      for ln in self._current()[-keep:])
         live = self.live and (self.live.get("orig"), self.live.get("eng"))
         look = (self.cfg["font"], self.cfg["show"], self.w, keep, self.cfg.get("speakers"), len(self.spk_seen) > 1)
         return (self.status_text, lines, live, look)
@@ -3125,7 +3568,7 @@ class Overlay:
         else:
             keep = max(1, int(self.cfg.get("history", 3)))
             n_old = keep - 1 if self.live else keep
-            shown = self.lines[-n_old:] if n_old > 0 else []
+            shown = self._current()[-n_old:] if n_old > 0 else []
             for i, ln in enumerate(shown):
                 state = "new" if (i == len(shown) - 1 and not self.live) else "old"
                 self._draw_line(ln, state, i == 0)
@@ -3179,6 +3622,8 @@ class Overlay:
         ln.update(orig=orig, lang=lang, needs=needs_english)
         if not needs_english:
             ln["eng"] = None
+        if ln.get("gone"):
+            return
         self._redraw()
         self._activity()
 
@@ -3205,6 +3650,8 @@ class Overlay:
         ln = self._find(line_id)  # can land after the next line started - still shown
         if ln:
             ln.update(eng=eng, orig=fixed or ln["orig"], done=True)
+            if ln.get("gone"):
+                return
             self._redraw()
             self._activity()
 
@@ -3218,14 +3665,35 @@ class Overlay:
         self.last_activity = time.monotonic()
         if self.faded:
             self.faded = False
+            if getattr(self, "_redraw_job", None):  # draw the new line before the box is back on screen,
+                self.win.after_cancel(self._redraw_job)  # so the old ones are never seen again
+            self._draw_now()
             self._update_layers()
+
+    def _time_on_screen(self):
+        """How long the captions stay up after the last thing was said: long enough to read the newest
+        line (about 15 letters, or 6 Chinese, Japanese or Korean characters, a second), at least 2.5
+        seconds, and never more than the Hold setting (0 = they never go away)."""
+        hold = float(self.cfg["hold"])
+        current = self._current()
+        if hold <= 0 or self.live or self.status_text or not current:
+            return hold
+        ln = current[-1]
+        # the translation is what's read (what was said sits above it, small)
+        text = ln["orig"] if self.cfg["show"] == "original" or not ln.get("eng") else ln["eng"]
+        wide = len(re.findall("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
+        return min(hold, max(2.5, 1.0 + (len(text) - wide) / 15 + wide / 6))
 
     def tick(self, listening):
         now = time.monotonic()
-        hold = self.cfg["hold"]
+        hold = self._time_on_screen()
         if listening and not self.faded and hold > 0 and now - self.last_activity > hold:
             self.faded = True
             self._update_layers()  # nobody's talking: take the captions off screen
+            for ln in self.lines:  # ...for good: whoever speaks next starts with an empty box
+                ln["gone"] = True
+            self.live = None
+            self._redraw()
         if self.shown and now - self._last_top > 2:
             self._last_top = now
             keep_on_top(self.back, self.win)  # stay above games/videos without stealing focus
@@ -4441,11 +4909,12 @@ class HistoryWindow:
 # Control panel
 # --------------------------------------------------------------------------
 class App:
-    def __init__(self):
+    def __init__(self, only_one=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.tk, self.ttk = tk, ttk
+        self.only_one = only_one
         self.cfg = load_settings()
         tidy_translators(self.cfg)
         HEARD_LANGUAGES.extend(self.cfg["usual_languages"])
@@ -4858,10 +5327,21 @@ class App:
         return busy
 
     def _hide_for_shot(self):
-        """Make our own windows invisible for a moment so they're not in the screenshot."""
+        """Take all of LiveSubs off the screen - captions, this control panel, the history window - so
+        the screenshot shows what's behind them. _show_after_shot() puts them back."""
         self.close_screen_translation()  # e.g. the button was used while a translated screenshot was showing
         self.overlay.hide_now()
+        wins = [self.root]
+        if self.history_win and self.history_win.win.winfo_exists():
+            wins.append(self.history_win.win)
+        self._hidden_for_shot = hide_from_screen(wins)
         self.root.update()
+        time.sleep(0.06)  # Windows takes a moment to draw the screen without them
+
+    def _show_after_shot(self):
+        self.overlay.show_again()
+        put_back_on_screen(getattr(self, "_hidden_for_shot", []))
+        self._hidden_for_shot = []
 
     def start_full_shot(self):
         """Whole screen, no dragging and no focus change - safe mid-game."""
@@ -4869,14 +5349,13 @@ class App:
             return
         try:
             self._hide_for_shot()
-            time.sleep(0.05)
             image = grab_screen()
         except Exception as e:
             log(traceback.format_exc())
             self.set_status(f"Screenshot failed: {e}", "#d9534f")
             return
         finally:
-            self.overlay.apply()
+            self._show_after_shot()
         self._translate_image(image, (0, 0), True)
 
     def start_snip(self):
@@ -4890,7 +5369,7 @@ class App:
             if not self._snipping:
                 return
             self._snipping = False
-            self.overlay.apply()
+            self._show_after_shot()
             self.root.after(30, lambda: give_focus_back(game))
             if args:
                 image, box = args
@@ -4987,7 +5466,7 @@ class App:
             try:
                 say = lambda s: self.q.put(("status", s))  # noqa: E731
                 asr = load_asr(engine, dev, status=say, game_mode=self.cfg.get("game_mode", True),
-                               words=parse_words(self.cfg.get("words")))
+                               words=parse_words(self.cfg.get("words")), asr_model=best_asr_model(self.cfg))
                 if not self.gate:
                     try:
                         self.gate = SpeechGate(say)
@@ -5177,6 +5656,9 @@ class App:
         self.overlay.tick(self.listener is not None)
         self.toast.tick()
         self.history.tick()
+        if self.only_one and self.only_one.opened_again() and not getattr(self, "_hidden_for_shot", None):
+            log("LiveSubs was opened again: showing this one instead of starting a second")
+            bring_to_front(self.root)
         self.root.after(50, self.poll)
 
     def quit(self):
@@ -5216,14 +5698,15 @@ def prepare():
     say("AI engine downloaded.")
     # Only what the default setup uses. Qwen3-VL (screenshots without the text reader) and the CPU copy of
     # Qwen3-ASR (no usable GPU) download by themselves if they're ever needed.
-    keys = [ASR_MODEL] + ([cfg["translator"]] if cfg["translator"] != "off" else [])
+    keys = asr_models(cfg) + ([cfg["translator"]] if cfg["translator"] != "off" else [])
     for key in keys:
         ensure_model(key, say)
     ensure_sensevoice(say)  # small: the stand-in if the graphics card can't run Qwen3-ASR
     say("AI models downloaded.")
 
     try:
-        asr = load_asr(cfg["engine"], cfg["device"], say, cfg.get("game_mode", True), parse_words(cfg.get("words")))
+        asr = load_asr(cfg["engine"], cfg["device"], say, cfg.get("game_mode", True), parse_words(cfg.get("words")),
+                       best_asr_model(cfg))
         say(f"Speech model ready: {asr.name} ({'GPU' if asr.device == 'cuda' else 'CPU'})")
         if asr.kind == "qwen3gpu":
             t0 = time.monotonic()
@@ -5314,7 +5797,10 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    App().run()
+    only_one = OnlyOne()
+    if not only_one.first:
+        return  # LiveSubs is already running, and has been asked to show its window
+    App(only_one).run()
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 
 - Windows 10 (version 2004 or newer) or Windows 11
 - A graphics card with 8 GB or more of video memory. NVIDIA cards work best; others may work.
-- About 11 GB of free disk space (7 GB on graphics cards with 12 GB or less, which get a smaller translator)
+- About 14 GB of free disk space (7 GB on graphics cards with 12 GB or less, which get smaller AI models)
 
 ## Install
 
@@ -37,7 +37,8 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 2. Press Enter to use the folder it suggests, or type a different one. It downloads LiveSubs and sets
    everything up, including Python if you don't have it, and downloads the AI models that suit your
    graphics card. If it's interrupted, run it again and it continues where it stopped.
-3. Open **LiveSubs** from the Desktop shortcut.
+3. Open **LiveSubs** from the Desktop shortcut. Once it's set up, running LiveSubs.exe again simply opens
+   LiveSubs too.
 
 LiveSubs.exe is new and isn't signed, so Windows may show a "Windows protected your PC" box. Click
 **More info**, then **Run anyway**.
@@ -56,7 +57,9 @@ LiveSubs folder and run it there. It updates that folder and keeps your models, 
 ![The LiveSubs control panel](images/control-panel.png)
 
 Subtitles start by themselves when the app opens. Drag the caption box to move it, scroll on it to resize
-the text, and right-click it for options.
+the text, and right-click it for options. The box shows the newest line, stays up just long enough to read
+it, and goes away until someone speaks again. To keep earlier lines on screen too, raise **Lines on screen**.
+Only one LiveSubs runs at a time: if it's already open, opening it again just brings its window back up.
 
 | Keys | Action |
 | --- | --- |
@@ -66,7 +69,8 @@ the text, and right-click it for options.
 | `Ctrl+Alt+H` | Hide / show the captions |
 
 A translated screenshot appears where it was taken. Click it or press `Esc` to close it, and right-click
-it to copy the translation.
+it to copy the translation. LiveSubs takes its own windows off the screen while the screenshot is made, so
+you can translate what's behind them.
 
 Settings worth knowing:
 
