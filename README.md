@@ -57,8 +57,9 @@ LiveSubs folder and run it there. It updates that folder and keeps your models, 
 ![The LiveSubs control panel](images/control-panel.png)
 
 Subtitles start by themselves when the app opens. Drag the caption box to move it, scroll on it to resize
-the text, and right-click it for options. Only one LiveSubs runs at a time: if it's already open, opening
-it again just brings its window back up.
+the text, and right-click it for options. The box shows the newest line, stays up just long enough to read
+it, and goes away until someone speaks again. To keep earlier lines on screen too, raise **Lines on screen**.
+Only one LiveSubs runs at a time: if it's already open, opening it again just brings its window back up.
 
 | Keys | Action |
 | --- | --- |

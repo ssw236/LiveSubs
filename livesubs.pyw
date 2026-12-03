@@ -284,7 +284,7 @@ DEFAULTS = {
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
     "click_through": False, "autostart": True, "pos": None,
-    "history": 2, "speakers": True, "layout_v": 2,
+    "history": 1, "speakers": True, "layout_v": 3,
     "game_mode": True, "target": "en", "both_ways": False,
     "usual_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
 }
@@ -310,23 +310,33 @@ VAD_URL = f"{_ASR_REL}/silero_vad.onnx"
 VAD_PATH = os.path.join(MODELS_DIR, "silero_vad.onnx")
 
 TRANSLATE_PROMPT = (
-    "You are a professional subtitle translator for streaming shows, anime, dramas, games and "
-    "livestreams. Translate the new line into English the way a native English speaker would "
-    "actually say it in that situation - NOT word-for-word.\n"
+    "You are a professional subtitle translator for live conversations (voice calls between friends, "
+    "couples and family) and for streams, shows and games. Translate the new line into English the way "
+    "a native English speaker would actually say it in that situation - NOT word-for-word.\n"
     "Rules:\n"
     "- Match the register exactly: casual stays casual, rude stays rude, cute stays cute, "
     "formal stays formal. Use contractions and everyday spoken English.\n"
     "- Turn slang, internet slang and idioms into the natural English equivalent. Never translate "
     "an idiom or slang term literally.\n"
-    "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
+    "- Keep swearing and insults at the same strength - don't censor or soften them, and write swear words "
+    "out in full, never with asterisks (never \"F***\").\n"
+    "- 我操 / 操 / 卧槽 / 我靠 on their own are an exclamation: \"Fuck!\", \"Holy shit!\" or \"What the fuck!\". "
+    "妈的 on its own is \"Damn!\" or \"Shit!\". Never write \"Fucking!\" on its own.\n"
     "- In Mandarin, 他妈 / 他妈的 / 特么 dropped into a sentence is swearing (\"fucking\", \"damn\"), not "
     "anyone's mother: never write \"his mom\" for it, and never leave it untranslated. It is a mother only "
     "when the line is plainly about a parent (他妈妈来了, 他妈是医生, 他妈说...). And 头大 (看得我头大) "
     "is about something being a headache to deal with, not about the size of a head.\n"
+    "- 骚 said about a person (你好骚, 笑起来很骚) between friends or partners means flirty, cheeky or naughty - "
+    "never \"annoying\" and never \"sly\".\n"
+    "- Count Chinese numbers carefully: 万 is ten thousand and 亿 is a hundred million, so 三万 is 30,000, "
+    "十五万 is 150,000, 三百万 is 3 million. Never change the amount.\n"
+    "- 就 before a verb usually means \"just\" (我就说… is \"I just said…\"), and a word the speaker is "
+    "quoting stays a quote.\n"
     "- Drop filler and honorific noise that sounds unnatural in English (e.g. 啊/嘛/吧, 요/죠, ね/よ) "
     "but keep the feeling it adds.\n"
-    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines and "
-    "say it the way English would. Katakana words are often English loanwords (ゲーム = game) or names: "
+    "- Chinese, Japanese and Korean often leave out who is doing what: work it out from the earlier lines "
+    "(the new line often carries on from the one before it) and say it the way English would. "
+    "没把你放(在)心上 is about someone not caring about you or not taking you seriously. Katakana words are often English loanwords (ゲーム = game) or names: "
     "use the English word or the name.\n"
     "- If a Japanese line is only a word or two, translate just that (はい -> \"Yeah.\", おはよう -> "
     "\"Morning!\", 上手 -> \"You're good!\"). Don't fill in what it might mean from the earlier lines.\n"
@@ -361,8 +371,11 @@ TRANSLATE_PROMPT_ANY = (
     "formal stays formal. Use everyday spoken {short}.\n"
     "- Turn slang, internet slang and idioms into the natural {short} equivalent. Never translate "
     "an idiom or slang term literally.\n"
-    "- Keep swearing and insults at the same strength - don't censor or soften them.\n"
-    "- Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
+    "- Keep swearing and insults at the same strength - don't censor or soften them, and write swear words "
+    "out in full, never with asterisks.\n"
+    "- Count Chinese and Japanese numbers carefully: 万 is ten thousand and 亿 is a hundred million. Never "
+    "change the amount.\n"
+    "- Chinese, Japanese and Korean often leave out who is doing what: work it out from the earlier lines.\n"
     "- If a Japanese line is only a word or two, translate just that. Don't fill in what it might mean "
     "from the earlier lines.\n"
     "- The line comes from automatic speech recognition and may have wrong words, homophones or "
@@ -542,6 +555,9 @@ def load_settings():
     if saved and saved.get("layout_v", 1) < 2:  # older versions saved a much bigger caption box
         cfg.update(font=min(cfg["font"], 20), width=min(cfg["width"], 0.5),
                    history=min(cfg["history"], 2), layout_v=2)
+    if saved and saved.get("layout_v", 1) < 3:  # one line at a time: the one before goes when a new one starts
+        cfg["history"] = 1
+    cfg["layout_v"] = 3
     return cfg
 
 
@@ -2440,6 +2456,25 @@ def parse_translation(text, original, alt=None):
     return fixed, eng
 
 
+_BLEEPED = re.compile(r"\b([FfSsBb])\*{1,4}([a-z']*)")
+
+
+def uncensor(text):
+    """Swear words the translator wrote with asterisks anyway (F***, f***ing, s**t, b***h), written out:
+    swearing is kept as it was said."""
+    def full(m):
+        first, rest = m.group(1), m.group(2)
+        base = {"f": "uck", "s": "hit", "b": "itch"}[first.lower()]
+        if first.lower() == "s" and rest.startswith("ty"):
+            return first + "hitty" + rest[2:]
+        for k in range(len(rest), 0, -1):  # letters after the stars that are the end of the word itself
+            if base.endswith(rest[:k]):
+                rest = rest[k:]
+                break
+        return first + base + rest
+    return _BLEEPED.sub(full, text)
+
+
 def english_so_far(text):
     """The translation part of a reply that's still streaming in."""
     text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S).lstrip()
@@ -2515,6 +2550,58 @@ def clearly_english(text):
     return any(w in ENGLISH_COMMON and w not in AMBIGUOUS_WORDS for w in words) and looks_english(text)
 
 
+_CN_DIGITS = dict(zip("零〇一二两三四五六七八九", (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+# An amount written with Chinese units (三万, 十五万, 1.5万, 两千五): it starts with a digit (or 十), so 千万
+# ("by all means"), 万一 ("in case") and 百分之 aren't taken for amounts.
+_CN_NUMBER = re.compile(r"(?:[0-9]+(?:\.\d+)?|[零〇一二两三四五六七八九十])[零〇一二两三四五六七八九十百千万亿0-9]*")
+
+
+def chinese_number(text):
+    """'三万' -> 30000, '十五万' -> 150000, '两千五' -> 2500, '1.5万' -> 15000. None if it isn't one amount
+    (two digits in a row, as in 两三万: 'twenty or thirty thousand')."""
+    total = wan = section = 0
+    num, last_unit, after_unit = None, None, False
+    for tok in re.findall(r"[0-9]+(?:\.\d+)?|.", text):
+        if tok[0].isdigit() or tok in _CN_DIGITS:
+            if tok in ("零", "〇"):
+                after_unit = False  # 一千零五: the 零 only holds a place
+                continue
+            if num is not None:
+                return None
+            num = float(tok) if tok[0].isdigit() else _CN_DIGITS[tok]
+        elif tok in ("十", "百", "千"):
+            unit = {"十": 10, "百": 100, "千": 1000}[tok]
+            section += (1 if num is None else num) * unit
+            num, last_unit, after_unit = None, unit, True
+        elif tok == "万":
+            wan = (section + (num or 0)) * 10 ** 4 or 10 ** 4
+            section, num, last_unit, after_unit = 0, None, 10 ** 4, True
+        elif tok == "亿":
+            total = (total + wan + section + (num or 0)) * 10 ** 8 or 10 ** 8
+            wan = section = 0
+            num, last_unit, after_unit = None, 10 ** 8, True
+        else:
+            return None
+    if num is not None and after_unit and last_unit and last_unit >= 100:
+        num *= last_unit // 10  # 三万五 is 35,000 and 两千五 is 2,500: the unit after the last digit is left out
+    value = total + wan + section + (num or 0)
+    return int(value) if value == int(value) else value
+
+
+def number_notes(text):
+    """'这个三万，那个两千五' -> ['三万 = 30,000', '两千五 = 2,500']: amounts with Chinese units, worked out here
+    because the translator sometimes gets them wrong (三万 as 'three thousand')."""
+    notes = []
+    for m in _CN_NUMBER.finditer(text):
+        word = m.group(0)
+        if not re.search("[百千万亿]", word):
+            continue
+        value = chinese_number(word)
+        if value and not any(n.startswith(word + " = ") for n in notes):
+            notes.append(f"{word} = {value:,}")
+    return notes
+
+
 class Translator(threading.Thread):
     """Translates in the background so subtitles never wait on it.
     Finished lines come first; when idle it previews the line still being spoken."""
@@ -2563,6 +2650,9 @@ class Translator(threading.Thread):
         user = f"Earlier lines:\n{ctx}\n\nNew line ({LANG_NAME.get(lang, lang)}{mixed}):\n{text}"
         if alt:
             user += f"\n\nA second speech recognizer heard the same line as:\n{alt}"
+        notes = number_notes(text) if lang in ("zh", "yue", "ja") else []
+        if notes:
+            user += "\n\nAmounts said in the new line (worked out for you; keep them in the subtitle): " + "; ".join(notes)
         return [{"role": "system", "content": system + reply_format(target, fix)},
                 {"role": "user", "content": user + "\n/no_think"}]
 
@@ -2573,6 +2663,8 @@ class Translator(threading.Thread):
 
         def stream(acc):
             eng = english_so_far(acc)
+            if target == "en":
+                eng = uncensor(eng)
             if eng and eng != last[0]:
                 last[0] = eng
                 on_english(eng)
@@ -2580,7 +2672,8 @@ class Translator(threading.Thread):
         reply = HOST.chat(self.cfg["translator"], self._messages(text, lang, context, fix, alt, target),
                           max_tokens=250 if fix else 120, temperature=0.3, timeout=60,
                           on_text=stream if on_english else None)
-        return parse_translation(reply, text, alt)
+        fixed, eng = parse_translation(reply, text, alt)
+        return fixed, (uncensor(eng) if target == "en" and eng else eng)
 
     def submit(self, line_id, text, lang, alt=None, fix=None, target="en"):
         """alt: how a second recognizer heard the line. fix: also ask for a corrected original.
@@ -3530,9 +3623,23 @@ class Overlay:
             self._draw_now()
             self._update_layers()
 
+    def _time_on_screen(self):
+        """How long the captions stay up after the last thing was said: long enough to read the newest
+        line (about 15 letters, or 6 Chinese, Japanese or Korean characters, a second), at least 2.5
+        seconds, and never more than the Hold setting (0 = they never go away)."""
+        hold = float(self.cfg["hold"])
+        current = self._current()
+        if hold <= 0 or self.live or self.status_text or not current:
+            return hold
+        ln = current[-1]
+        # the translation is what's read (what was said sits above it, small)
+        text = ln["orig"] if self.cfg["show"] == "original" or not ln.get("eng") else ln["eng"]
+        wide = len(re.findall("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
+        return min(hold, max(2.5, 1.0 + (len(text) - wide) / 15 + wide / 6))
+
     def tick(self, listening):
         now = time.monotonic()
-        hold = self.cfg["hold"]
+        hold = self._time_on_screen()
         if listening and not self.faded and hold > 0 and now - self.last_activity > hold:
             self.faded = True
             self._update_layers()  # nobody's talking: take the captions off screen
