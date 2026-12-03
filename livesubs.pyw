@@ -3013,6 +3013,7 @@ def _user32():
                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
         u.GetForegroundWindow.restype = wintypes.HWND
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
         u.IsWindow.argtypes = [wintypes.HWND]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         u.IsWindowVisible.argtypes = u.IsIconic.argtypes = [wintypes.HWND]
@@ -3115,6 +3116,66 @@ def set_window_alpha(win, alpha):
         _user32().SetLayeredWindowAttributes(_hwnd(win), 0, max(0, min(255, round(alpha * 255))), 0x2)  # LWA_ALPHA
     except Exception as e:
         log("Window transparency failed:", e)
+
+
+# --------------------------------------------------------------------------
+# One LiveSubs at a time: a second copy would load the AI models a second time, which is more than the
+# graphics card holds, and everything slows down.
+# --------------------------------------------------------------------------
+ONE_AT_A_TIME = "Local\\LiveSubs.OneAtATime"  # ("Local": one per person signed in to the PC)
+
+
+class OnlyOne:
+    """The first LiveSubs holds a Windows mutex for as long as it runs (Windows lets go of it by itself
+    if LiveSubs crashes). A LiveSubs opened after it finds the mutex taken, asks the first one to show its
+    window, and closes again before loading anything."""
+
+    def __init__(self, name=None):
+        self.first, self._mutex, self._show = True, None, None
+        if sys.platform != "win32":
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        name = name or ONE_AT_A_TIME
+        k = self._k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.restype = k.CreateEventW.restype = wintypes.HANDLE
+        k.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k.WaitForSingleObject.restype = wintypes.DWORD
+        k.SetEvent.argtypes = [wintypes.HANDLE]
+        try:
+            self._show = k.CreateEventW(None, False, False, name + ".Show")  # (opens it if it's there already)
+            self._mutex = k.CreateMutexW(None, True, name)
+            if self._mutex and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: someone else made it
+                try:
+                    _user32().AllowSetForegroundWindow(0xFFFFFFFF)  # let the first one come to the front
+                except Exception:
+                    pass
+                if self._show:
+                    k.SetEvent(self._show)
+                # Still running after a moment: leave it to that one. If it was just closing (or had been
+                # ended), the mutex comes free and this LiveSubs is the one that runs.
+                self.first = k.WaitForSingleObject(self._mutex, 2500) in (0, 0x80)
+        except Exception as e:  # never a reason not to start
+            log("Couldn't check whether LiveSubs is already running:", e)
+
+    def opened_again(self):
+        """Has someone opened LiveSubs again since this was last asked?"""
+        return bool(self.first and self._show and self._k.WaitForSingleObject(self._show, 0) == 0)
+
+
+def bring_to_front(win):
+    """Un-minimise a window and put it in front."""
+    try:
+        if win.state() == "iconic":
+            win.deiconify()
+        win.lift()
+        if sys.platform == "win32":
+            _user32().SetForegroundWindow(_hwnd(win))
+    except Exception as e:
+        log("Could not bring the window to the front:", e)
 
 
 def foreground_window():
@@ -3339,10 +3400,15 @@ class Overlay:
         wait = max(0, int((0.12 - (time.monotonic() - getattr(self, "_last_draw", 0))) * 1000))
         self._redraw_job = self.win.after(wait, self._draw_now)
 
+    def _current(self):
+        """The finished lines that belong on screen: not the ones that were there when the captions last
+        went away. Those are from an earlier moment of the conversation and don't come back."""
+        return [ln for ln in self.lines if not ln.get("gone")]
+
     def _signature(self):
         keep = int(self.cfg.get("history", 2))
         lines = tuple((ln["id"], ln["orig"], ln.get("eng"), ln.get("done"), ln.get("spk"))
-                      for ln in self.lines[-keep:])
+                      for ln in self._current()[-keep:])
         live = self.live and (self.live.get("orig"), self.live.get("eng"))
         look = (self.cfg["font"], self.cfg["show"], self.w, keep, self.cfg.get("speakers"), len(self.spk_seen) > 1)
         return (self.status_text, lines, live, look)
@@ -3362,7 +3428,7 @@ class Overlay:
         else:
             keep = max(1, int(self.cfg.get("history", 3)))
             n_old = keep - 1 if self.live else keep
-            shown = self.lines[-n_old:] if n_old > 0 else []
+            shown = self._current()[-n_old:] if n_old > 0 else []
             for i, ln in enumerate(shown):
                 state = "new" if (i == len(shown) - 1 and not self.live) else "old"
                 self._draw_line(ln, state, i == 0)
@@ -3416,6 +3482,8 @@ class Overlay:
         ln.update(orig=orig, lang=lang, needs=needs_english)
         if not needs_english:
             ln["eng"] = None
+        if ln.get("gone"):
+            return
         self._redraw()
         self._activity()
 
@@ -3442,6 +3510,8 @@ class Overlay:
         ln = self._find(line_id)  # can land after the next line started - still shown
         if ln:
             ln.update(eng=eng, orig=fixed or ln["orig"], done=True)
+            if ln.get("gone"):
+                return
             self._redraw()
             self._activity()
 
@@ -3455,6 +3525,9 @@ class Overlay:
         self.last_activity = time.monotonic()
         if self.faded:
             self.faded = False
+            if getattr(self, "_redraw_job", None):  # draw the new line before the box is back on screen,
+                self.win.after_cancel(self._redraw_job)  # so the old ones are never seen again
+            self._draw_now()
             self._update_layers()
 
     def tick(self, listening):
@@ -3463,6 +3536,10 @@ class Overlay:
         if listening and not self.faded and hold > 0 and now - self.last_activity > hold:
             self.faded = True
             self._update_layers()  # nobody's talking: take the captions off screen
+            for ln in self.lines:  # ...for good: whoever speaks next starts with an empty box
+                ln["gone"] = True
+            self.live = None
+            self._redraw()
         if self.shown and now - self._last_top > 2:
             self._last_top = now
             keep_on_top(self.back, self.win)  # stay above games/videos without stealing focus
@@ -4678,11 +4755,12 @@ class HistoryWindow:
 # Control panel
 # --------------------------------------------------------------------------
 class App:
-    def __init__(self):
+    def __init__(self, only_one=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.tk, self.ttk = tk, ttk
+        self.only_one = only_one
         self.cfg = load_settings()
         tidy_translators(self.cfg)
         HEARD_LANGUAGES.extend(self.cfg["usual_languages"])
@@ -5424,6 +5502,9 @@ class App:
         self.overlay.tick(self.listener is not None)
         self.toast.tick()
         self.history.tick()
+        if self.only_one and self.only_one.opened_again() and not getattr(self, "_hidden_for_shot", None):
+            log("LiveSubs was opened again: showing this one instead of starting a second")
+            bring_to_front(self.root)
         self.root.after(50, self.poll)
 
     def quit(self):
@@ -5562,7 +5643,10 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    App().run()
+    only_one = OnlyOne()
+    if not only_one.first:
+        return  # LiveSubs is already running, and has been asked to show its window
+    App(only_one).run()
 
 
 if __name__ == "__main__":
