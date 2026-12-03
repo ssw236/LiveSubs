@@ -2602,6 +2602,15 @@ def number_notes(text):
     return notes
 
 
+class _Superseded(Exception):
+    """A preview translation stopped part-way: a finished line needs the translator now."""
+
+
+def _same_words(text):
+    """A line as the translator sees it: the same with or without a full stop or comma at the end."""
+    return text.strip().rstrip("。.，,、 ")
+
+
 class Translator(threading.Thread):
     """Translates in the background so subtitles never wait on it.
     Finished lines come first; when idle it previews the line still being spoken."""
@@ -2617,6 +2626,21 @@ class Translator(threading.Thread):
         self.preview_slot = None           # (utt_id, text, lang) - newest partial only
         self.previewed = {}                # utt_id -> text length last previewed
         self.finished = collections.deque(maxlen=20)
+        # Previews of lines whose last words were already heard: when the finished line turns out to be
+        # those same words, after the same earlier lines, its translation is ready at once.
+        self.ready = collections.OrderedDict()
+
+    def _key(self, text, lang, target):
+        return _same_words(text), lang, target, tuple(self.history)
+
+    def _waiting_line(self):
+        """The finished line next in the queue: (key, can it use a preview), or None when there is none."""
+        with self.inbox.mutex:
+            if not self.inbox.queue:
+                return None
+            _, text, lang, alt, fix, target = self.inbox.queue[0]
+        plain = not alt and not ((lang in FIX_LANGS) if fix is None else fix)
+        return self._key(text, lang, target), plain
 
     def prepare(self, status=log):
         """Load the translation model onto the GPU (call from a thread). Returns an error or None."""
@@ -2704,12 +2728,29 @@ class Translator(threading.Thread):
         self.previewed[utt_id] = len(text)
         if len(self.previewed) > 50:
             self.previewed.pop(next(iter(self.previewed)))
+        key = self._key(text, lang, target)
+
+        def give_way(_):
+            # A finished line is waiting: it doesn't wait for this preview, unless it is these very words
+            # (then this translation is its translation, and is nearly done).
+            waiting = self._waiting_line()
+            if waiting and waiting != (key, True):
+                raise _Superseded
+
         try:
-            _, eng = self.translate_text(text, lang, list(self.history), fix=False, target=target)
-            if eng and utt_id not in self.finished:
-                self.out.put(("live_eng", utt_id, eng))
+            _, eng = self.translate_text(text, lang, list(self.history), on_english=give_way, fix=False,
+                                         target=target)
+        except _Superseded:
+            return
         except Exception as e:
             log("Preview translation failed:", e)
+            return
+        if eng:
+            self.ready[key] = eng
+            while len(self.ready) > 8:
+                self.ready.popitem(last=False)
+            if utt_id not in self.finished:
+                self.out.put(("live_eng", utt_id, eng))
 
     def run(self):
         while True:
@@ -2725,10 +2766,16 @@ class Translator(threading.Thread):
                 if not self.ready_model or self.ready_model != self.cfg["translator"]:
                     continue
                 t0 = time.monotonic()
-                fixed, eng = self.translate_text(
-                    text, lang, list(self.history), fix=fix, alt=alt, target=target,
-                    on_english=lambda e: self.out.put(("translating", line_id, e)))
-                log(f"  -> {fixed} | {eng}  ({(time.monotonic() - t0) * 1000:.0f} ms)")
+                plain = not alt and not ((lang in FIX_LANGS) if fix is None else fix)
+                early = self.ready.pop(self._key(text, lang, target), None) if plain else None
+                if early:  # these words were translated while they were being said
+                    eng = early
+                    log(f"  -> {fixed} | {eng}  (translated while it was being said)")
+                else:
+                    fixed, eng = self.translate_text(
+                        text, lang, list(self.history), fix=fix, alt=alt, target=target,
+                        on_english=lambda e: self.out.put(("translating", line_id, e)))
+                    log(f"  -> {fixed} | {eng}  ({(time.monotonic() - t0) * 1000:.0f} ms)")
                 if eng:
                     self.out.put(("translated", line_id, eng, fixed))
             except Exception as e:
