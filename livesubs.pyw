@@ -32,6 +32,9 @@ LOG_PATH = os.path.join(APP_DIR, "livesubs.log")
 ICON_PATH = os.path.join(APP_DIR, "livesubs.ico")
 MODELS_DIR = os.path.join(APP_DIR, "models")
 HISTORY_DIR = os.path.join(APP_DIR, "history")
+# "Save each line's audio": every caption's sound, with what was heard and how it was translated,
+# for teaching the AI later. Kept until the user deletes it (unlike chat logs).
+TRAINING_DIR = os.path.join(APP_DIR, "training")
 
 # Launched without a console (from the shortcut): write output to a log file.
 if sys.stdout is None or sys.stderr is None:
@@ -279,13 +282,13 @@ NOISE_WORDS = {"thank you.", "you", "bye.", "yeah", "oh", "哦", "네"}
 
 DEFAULTS = {
     "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
-    "topic": "", "words": "", "hide_english": False, "asr_v": 2,
+    "topic": "", "words": "", "word_list": None, "theme": "system", "auto_update": True, "hide_english": False, "asr_v": 2,
     "language": "", "show": "both", "audio_device": "", "app_mode": "all", "apps": [],
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
     "click_through": False, "autostart": True, "pos": None,
     "history": 1, "speakers": True, "layout_v": 3,
-    "game_mode": True, "target": "en", "both_ways": False,
+    "game_mode": True, "target": "en", "both_ways": False, "save_audio": False,
     "usual_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
 }
 
@@ -319,49 +322,88 @@ TRANSLATE_PROMPT = (
     "- Turn slang, internet slang and idioms into the natural English equivalent. Never translate "
     "an idiom or slang term literally.\n"
     "- Keep swearing and insults at the same strength - don't censor or soften them, and write swear words "
-    "out in full, never with asterisks (never \"F***\").\n"
-    "- 我操 / 操 / 卧槽 / 我靠 on their own are an exclamation: \"Fuck!\", \"Holy shit!\" or \"What the fuck!\". "
-    "妈的 on its own is \"Damn!\" or \"Shit!\". Never write \"Fucking!\" on its own.\n"
-    "- In Mandarin, 他妈 / 他妈的 / 特么 dropped into a sentence is swearing (\"fucking\", \"damn\"), not "
-    "anyone's mother: never write \"his mom\" for it, and never leave it untranslated. It is a mother only "
-    "when the line is plainly about a parent (他妈妈来了, 他妈是医生, 他妈说...). And 头大 (看得我头大) "
-    "is about something being a headache to deal with, not about the size of a head.\n"
-    "- 骚 said about a person (你好骚, 笑起来很骚) between friends or partners means flirty, cheeky or naughty - "
-    "never \"annoying\" and never \"sly\".\n"
-    "- Count Chinese numbers carefully: 万 is ten thousand and 亿 is a hundred million, so 三万 is 30,000, "
-    "十五万 is 150,000, 三百万 is 3 million. Never change the amount.\n"
-    "- 就 before a verb usually means \"just\" (我就说… is \"I just said…\"), and a word the speaker is "
-    "quoting stays a quote.\n"
-    "- Drop filler and honorific noise that sounds unnatural in English (e.g. 啊/嘛/吧, 요/죠, ね/よ) "
-    "but keep the feeling it adds.\n"
-    "- Chinese, Japanese and Korean often leave out who is doing what: work it out from the earlier lines "
-    "(the new line often carries on from the one before it) and say it the way English would. "
-    "没把你放(在)心上 is about someone not caring about you or not taking you seriously. Katakana words are often English loanwords (ゲーム = game) or names: "
-    "use the English word or the name.\n"
-    "- If a Japanese line is only a word or two, translate just that (はい -> \"Yeah.\", おはよう -> "
-    "\"Morning!\", 上手 -> \"You're good!\"). Don't fill in what it might mean from the earlier lines.\n"
+    "out in full, never with asterisks (never \"F***\"). Never add swearing the speaker didn't use "
+    "(no \"the hell\", \"damn\" or \"fucking\" unless a swear word is in the line).\n"
+    "- Say only what the line says. Don't add things, and keep who does what to whom exactly as said.\n"
+    "- The viewer cannot read the original script: write the whole subtitle in English and never leave a "
+    "character of the original in it. A word the speaker is talking about (what it means, how to say it) "
+    "is given by its meaning, with its sound in Latin letters in quotes when the sound matters - "
+    "\"niubi\" (awesome) - never in its own script, and never the sound alone.\n"
+    "- The speaker often leaves out who is doing what: work it out from the earlier lines (the new line "
+    "often carries on from the one before it) and say it the way English would. A remark about what was "
+    "just said or shown is about \"it\" / \"that\", not \"you\".\n"
     "- The line comes from automatic speech recognition and may have wrong characters, "
     "homophones or missing words: translate what the speaker most likely MEANT.\n"
     "- Speakers often mix languages in one sentence (for example Mandarin with English words). "
-    "Keep the English parts as they were said and blend everything into ONE natural English line. "
-    "An English word may have been written as similar-sounding Chinese characters by mistake.\n"
+    "Keep the English parts as they were said and blend everything into ONE natural English line.\n"
     "- If you are given two versions of the line from two speech recognizers, they heard the same "
     "audio and may each be partly wrong: work out what was really said from both, then translate that.\n"
     "- Use the earlier lines only as context (who's talking, what's going on). Keep names as names.\n"
     "- Keep it short and readable like a real subtitle.\n"
-    "\nExamples (literal -> how you should translate):\n"
-    "你在搞什么鬼？  NOT \"What ghost are you doing?\" -> \"What the hell are you doing?\"\n"
-    "我真是服了你了。  NOT \"I am really convinced by you.\" -> \"Unbelievable. You're something else.\"\n"
-    "绝了！  NOT \"Extinct!\" -> \"That's insane!\"\n"
-    "666  -> \"Nice!\"      yyds -> \"GOAT.\"      别装了 -> \"Quit acting.\"\n"
-    "这个 bug 太离谱了，我直接 carry 全场。  -> \"This bug is ridiculous. I straight-up carried the whole game.\"\n"
-    "今天 meeting 取消了，boss 说 next week 再约。  -> \"Today's meeting got cancelled. Boss says we'll reschedule next week.\"\n"
-    "versions \"这个是平凡的 frequently\" / \"就是频繁的 frequent\"  -> \"This one means 'frequently'.\"\n"
-    "미쳤다 진짜  NOT \"Went crazy really\" -> \"That's insane, for real.\"\n"
-    "아 진짜 짜증나  -> \"Ugh, so annoying.\"      대박 -> \"No way!\"      ㅋㅋㅋ -> \"lol\"\n"
-    "マジでヤバいって！  NOT \"Seriously it is dangerous!\" -> \"Dude, this is seriously bad!\"\n"
-    "うるさいな、黙ってろ。  -> \"Ugh, shut up already.\"      なんでやねん -> \"Oh, come on!\"\n"
 )
+# What the translator needs to know about each spoken language. Only the one being spoken is sent, which
+# leaves room for more of it (the translator holds 3,072 tokens: instructions, earlier lines and answer).
+SPOKEN_NOTES = {
+    "zh": (
+        "\nAbout spoken Mandarin:\n"
+        "- 我操 / 操 / 卧槽 / 我靠 on their own are an exclamation: \"Fuck!\", \"Holy shit!\" or \"What the fuck!\" - "
+        "never softened to \"Oh man\", \"I swear\" or \"Oh my god\". 妈的 on its own is \"Damn!\" or \"Shit!\", "
+        "and 你他妈的！ on its own is \"Fuck you!\". Never write \"Fucking!\" on its own.\n"
+        "- 他妈 / 他妈的 / 特么 dropped into a sentence is swearing (\"fucking\", \"damn\"), not anyone's mother: "
+        "never write \"his mom\" for it, and never leave it out: where the Mandarin swears, the English has "
+        "a swear word too. It only adds force - the sentence means what it would mean without it, and it is "
+        "not an insult aimed at the listener (你他妈不是吗？ is \"Aren't you one, for fuck's sake?\", "
+        "你他妈会不会玩？ is \"Do you even fucking know how to play?\"). It is a "
+        "mother only when the line is plainly about a parent (他妈妈来了, 他妈是医生, 他妈说...).\n"
+        "- Count numbers carefully: 万 is ten thousand and 亿 is a hundred million, so 三万 is 30,000, "
+        "十五万 is 150,000, 三百万 is 3 million. Never change the amount or leave it out (两千都嫌贵 is \"Even "
+        "two thousand is too much\").\n"
+        "- 就 before a verb usually means \"just\" (我就说… is \"I just said…\"), and a word the speaker is "
+        "quoting stays a quote. Drop filler (啊 / 嘛 / 吧 / 哈, and 就是 / 那个 used as \"like\" / \"um\") but keep "
+        "the feeling it adds.\n"
+        "- The first person named does the action (你跟他说 is \"you tell him\"), and whoever comes right "
+        "after 给 / 让 / 被 is the one doing it (我给你抱着 is \"you're holding me\").\n"
+        "- Mandarin has no tenses: take the time from the earlier lines. Plans, \"if\" and \"after I...\" are "
+        "about what WILL happen, not the past: 我吃完之后你都不亲我了 is \"After I eat it you won't even kiss "
+        "me\".\n"
+        "- Spoken 他 and 她 sound the same, so the speech recognizer often writes 他 for a woman: when the "
+        "earlier lines are about a woman (妈, 我妈, 她, a girl), 他 / 他的 is \"she\" / \"her\".\n"
+        "- The speech recognizer sometimes spells an English word the speaker said in Chinese characters "
+        "that only sound like it (阿普赛 = upset, 杰勒斯 = jealous, 普瑞森特 = present, 维克特 = Victor). "
+        "Characters that make no sense as Chinese but sound like an English word ARE that English word - "
+        "all the more when the second speech recognizer heard English letters at that spot.\n"
+        "- You may be given notes on phrases in the new line: they say how those phrases are meant in "
+        "everyday speech. Go by them.\n"
+        "\nExamples (literal -> how you should translate):\n"
+        "你在搞什么鬼？  NOT \"What ghost are you doing?\" -> \"What the hell are you doing?\"\n"
+        "我真是服了你了。  NOT \"I am really convinced by you.\" -> \"Unbelievable. You're something else.\"\n"
+        "绝了！  NOT \"Extinct!\" -> \"That's insane!\"\n"
+        "666  -> \"Nice!\"      yyds -> \"GOAT.\"      别装了 -> \"Quit acting.\"\n"
+        "这个 bug 太离谱了，我直接 carry 全场。  -> \"This bug is ridiculous. I straight-up carried the whole game.\"\n"
+        "今天 meeting 取消了，boss 说 next week 再约。  -> \"Today's meeting got cancelled. Boss says we'll reschedule next week.\"\n"
+        "versions \"这个是平凡的 frequently\" / \"就是频繁的 frequent\"  -> \"This one means 'frequently'.\"\n"
+        "versions \"你对阿普赛的定义是什么？\" / \"你对up的定义是？\"  -> \"What's your definition of 'upset'?\"\n"
+    ),
+    "ja": (
+        "\nAbout spoken Japanese:\n"
+        "- Count numbers carefully: 万 is ten thousand and 億 is a hundred million. Never change the amount.\n"
+        "- Drop honorific noise that sounds unnatural in English (ね / よ) but keep the feeling it adds.\n"
+        "- Katakana words are often English loanwords (ゲーム = game) or names: use the English word or the name.\n"
+        "- If the line is only a word or two, translate just that (はい -> \"Yeah.\", おはよう -> "
+        "\"Morning!\", 上手 -> \"You're good!\"). Don't fill in what it might mean from the earlier lines.\n"
+        "\nExamples (literal -> how you should translate):\n"
+        "マジでヤバいって！  NOT \"Seriously it is dangerous!\" -> \"Dude, this is seriously bad!\"\n"
+        "うるさいな、黙ってろ。  -> \"Ugh, shut up already.\"      なんでやねん -> \"Oh, come on!\"\n"
+    ),
+    "ko": (
+        "\nAbout spoken Korean:\n"
+        "- Drop honorific noise that sounds unnatural in English (요 / 죠) but keep the feeling it adds.\n"
+        "\nExamples (literal -> how you should translate):\n"
+        "미쳤다 진짜  NOT \"Went crazy really\" -> \"That's insane, for real.\"\n"
+        "아 진짜 짜증나  -> \"Ugh, so annoying.\"      대박 -> \"No way!\"      ㅋㅋㅋ -> \"lol\"\n"
+    ),
+}
+SPOKEN_NOTES["yue"] = SPOKEN_NOTES["zh"]
 TRANSLATE_PROMPT_ANY = (
     "You are a professional subtitle translator for streaming shows, anime, dramas, games and "
     "livestreams. Translate the new line into {name} the way a native speaker would actually say it "
@@ -411,10 +453,10 @@ TRANSLATE_EXTRA = {  # script rules and a few examples of the tone wanted
 }
 
 
-def translation_prompt(target):
-    """System prompt for translating speech into the caption language."""
+def translation_prompt(target, spoken=None):
+    """System prompt for translating speech (in the language `spoken`) into the caption language."""
     if target == "en":
-        return TRANSLATE_PROMPT
+        return TRANSLATE_PROMPT + SPOKEN_NOTES.get(spoken, "")
     name, short = TARGET_PROMPT_NAME.get(target, target), TARGET_SHORT.get(target, target)
     return TRANSLATE_PROMPT_ANY.format(name=name, short=short) + TRANSLATE_EXTRA.get(target, "")
 
@@ -549,6 +591,9 @@ def load_settings():
     heard = cfg.get("usual_languages")
     cfg["usual_languages"] = ([c for c in heard if isinstance(c, str) and c in LANG_NAME][-40:]
                               if isinstance(heard, list) else [])
+    # the Custom words list; older versions kept the words in one box: "Jett, 达芬奇 = Da Vinci"
+    cfg["word_list"] = clean_word_list(cfg["word_list"] if isinstance(cfg.get("word_list"), list)
+                                       else [list(e) for e in _word_entries(cfg.get("words"))])
     if saved and saved.get("asr_v", 1) < 2 and cfg["engine"] == "sensevoice":
         cfg["engine"] = "qwen3"  # one-time switch to the more accurate two-pass speech recognition
     cfg["asr_v"] = 2
@@ -580,8 +625,11 @@ _NOISE_WORDS_BARE = {_bare(j) for j in NOISE_WORDS}
 
 
 def is_junk(text, noise_words=True):
-    """noise_words=False: the speech model doesn't write "you" or "oh" for noise, so those are kept."""
+    """noise_words=False: the speech model doesn't write "you" or "oh" for noise, so those are kept, and
+    nor does it write a question mark for one: 嗯？ / 啊？ asked like a question is "Huh?", not a sound."""
     t = _bare(text)
+    if not noise_words and t in ("嗯", "啊", "诶", "哈") and re.search(r"[？?]\s*$", text):
+        return False
     return not t or t in _JUNK_BARE or (noise_words and t in _NOISE_WORDS_BARE)
 
 
@@ -706,10 +754,62 @@ def runaway_text(text, seconds):
     return len(m.group(0)) >= 8 * len(m.group(1)) or len(m.group(0)) > 8 + 12 * seconds
 
 
-def parse_words(raw):
-    """'Jett, Sage，spike' -> ['Jett', 'Sage', 'spike'] (max 30 short entries)."""
-    items = [w.strip() for w in re.split(r"[,，;；\n]+", raw or "")]
-    return [w for w in items if 0 < len(w) <= 30][:30]
+def _word_entries(raw):
+    """The Custom words as typed: 'Jett, 达芬奇 = Da Vinci (a guy)' -> [('Jett', ''), ('达芬奇', 'Da Vinci (a guy)')].
+    An entry may say what the word means after an = sign; at most 30 entries."""
+    out, items, depth, cur = [], [], 0, ""
+    for ch in raw or "":  # a comma inside brackets belongs to the meaning: "= Da Vinci (my friend, a guy)"
+        depth += (ch in "(（") - (ch in ")）" and depth > 0)
+        if ch in ",，;；\n" and not depth:
+            items.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    items.append(cur)
+    for item in items:
+        word, _, meaning = item.partition("=") if "=" in item else item.partition("＝")
+        word, meaning = word.strip(), meaning.strip()[:80]
+        if 0 < len(word) <= 30:
+            out.append((word, meaning))
+    return out[:30]
+
+
+MAX_WORDS, WORD_LEN, MEANING_LEN = 30, 30, 200
+
+
+def clean_word_list(items):
+    """The Custom words list as saved: [[word, what it means], ...], tidied and capped."""
+    out, seen = [], set()
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, (list, tuple)) and item and isinstance(item[0], str):
+            word = " ".join(item[0].split())[:WORD_LEN]
+            meaning = " ".join(str(item[1] if len(item) > 1 and item[1] else "").split())[:MEANING_LEN]
+            if word and word.lower() not in seen:
+                seen.add(word.lower())
+                out.append([word, meaning])
+    return out[:MAX_WORDS]
+
+
+def custom_words(cfg):
+    """[(word, what it means or '')]: the Custom words list, or (older settings) the words typed in one box."""
+    if isinstance(cfg.get("word_list"), list):
+        return [tuple(e) for e in clean_word_list(cfg["word_list"])]
+    return _word_entries(cfg.get("words"))
+
+
+def parse_words(cfg):
+    """['Jett', 'Sage', '达芬奇']: the words themselves, for the speech recognizer (meanings are for the
+    translator only)."""
+    return [w for w, _ in custom_words(cfg)]
+
+
+def word_meanings(cfg):
+    """{'达芬奇': 'Da Vinci (a guy)'}: the Custom words that say what they mean."""
+    return {w: m for w, m in custom_words(cfg) if m}
+
+
+def short_meaning(m, n=60):
+    return m if len(m) <= n else m[:n - 1].rstrip() + "…"
 
 
 def add_nvidia_dll_dirs():
@@ -1177,7 +1277,8 @@ class AppMixCapture:
         self.mode = mode
         self.apps = {_app_key(a) for a in apps}
         if mode == "include" and not self.apps:
-            raise RuntimeError("No apps chosen - click 'Apps...' and tick the ones to listen to.")
+            raise RuntimeError("No apps chosen - on the Sound page, click 'Choose...' and turn on the ones "
+                               "to listen to.")
         listed = ", ".join(sorted(self.apps)) or "nothing"
         self.name = f"only {listed}" if mode == "include" else f"all apps except {listed}"
         self.sr = APP_SR
@@ -1643,6 +1744,26 @@ def plain_asr_text(reply):
 def wav_base64(audio16):
     """16 kHz float audio -> base64 of a 16-bit mono WAV file (what llama-server takes as input_audio)."""
     import base64
+
+    return base64.b64encode(wav_bytes(audio16)).decode()
+
+
+def save_line_audio(audio16):
+    """Saves one caption's sound to training/audio/ and returns its file name there (None if it can't)."""
+    try:
+        folder = os.path.join(TRAINING_DIR, "audio")
+        os.makedirs(folder, exist_ok=True)
+        name = time.strftime("%Y-%m-%d %H-%M-%S") + f" {int(time.time() * 1000) % 1000:03d}.wav"
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(wav_bytes(audio16))
+        return name
+    except Exception as ex:
+        log("Couldn't save the line's audio:", ex)
+        return None
+
+
+def wav_bytes(audio16):
+    """16 kHz float audio -> a 16-bit mono WAV file."""
     import io
     import wave
 
@@ -1653,7 +1774,7 @@ def wav_base64(audio16):
         w.setsampwidth(2)
         w.setframerate(WHISPER_SR)
         w.writeframes(pcm)
-    return base64.b64encode(buf.getvalue()).decode()
+    return buf.getvalue()
 
 
 class Qwen3GpuASR:
@@ -1666,6 +1787,9 @@ class Qwen3GpuASR:
     device = "cuda"
     live_step = 0.4
     refiner = None
+    # Outside Game mode, SenseVoice (on the processor) hears every line too: it writes the live text while
+    # someone is still talking, and the translator gets its version of each finished line as well
+    second = None
 
     def __init__(self, status, words=(), model=None):
         self.words = [w.replace(",", " ") for w in words]
@@ -1691,7 +1815,7 @@ class Qwen3GpuASR:
     # least 100 times surer of it than of every expected language (log-odds difference)
     NEW_LANGUAGE_MARGIN = 4.6
 
-    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quiet=False):
+    def listen(self, audio16, expect=None, strict=True, raise_errors=False, quiet=False, other=None):
         """(text, language code) - text is '' for no speech, noise or an untrustworthy result.
         expect: the languages the speech should be in (None = any). Speech heard as another one
         (Mandarin taken for Cantonese or Japanese, say) is listened to again, told which expected
@@ -1724,9 +1848,10 @@ class Qwen3GpuASR:
             # For a sound it can't make out, Qwen3-ASR sometimes writes out the Custom words it was given,
             # as they are or in the language being spoken ("Stanley, Labubu, Valorant." / "斯坦利，拉布布，
             # 《Valorant》。"). Asked again without the list, it writes what it heard.
-            if self.words and text:
+            if self.words and trusted_asr_text(text, seconds):
                 recited = self._recites_list(text)
-                if recited or self._only_custom_words(text) or (not quiet and seconds <= self.CHECK_WORDS_UP_TO):
+                if recited or self._only_custom_words(text) or (
+                        not quiet and seconds <= self.CHECK_WORDS_UP_TO and not self._agrees(text, other)):
                     # A finished short line, and any line that is nothing but Custom words, is also heard
                     # without the list. The list is there to spell what was said, not to add to it: its
                     # version is kept only if it isn't longer than what was heard without it.
@@ -1752,6 +1877,17 @@ class Qwen3GpuASR:
 
     # Lines up to this many seconds are also heard without the Custom words (one more listen, about 0.1 s)
     CHECK_WORDS_UP_TO = 3.0
+
+    def _agrees(self, text, other):
+        """other() is how SenseVoice heard the line (it isn't given the Custom words). A line with none of
+        the Custom words in it, and no longer than SenseVoice's, has nothing added by the list: it needn't
+        be heard again without it."""
+        if other is None:
+            return False
+        heard = other() or ""
+        if not heard or any(_bare(w) and _bare(w) in _bare(text) for w in self.words):
+            return False
+        return speech_units(text) <= speech_units(heard) * 4 / 3
 
     def _recites_list(self, text):
         """Is the line the list of Custom words read out - as it was typed, or put into the language
@@ -1812,10 +1948,10 @@ class Qwen3GpuASR:
         sure = max(t["logprob"] for t in top)  # the language it heard is its first choice
         return None if sure - odds[best] >= self.NEW_LANGUAGE_MARGIN else best
 
-    def transcribe(self, audio16, language="", final=True, expect=None, strict=True):
+    def transcribe(self, audio16, language="", final=True, expect=None, strict=True, other=None):
         """Speech-model interface. final=False is live text for a line that's still being spoken.
-        Returns (text, language code)."""
-        text, lang = self.listen(audio16, expect, strict, quiet=not final)
+        other: a function giving how SenseVoice heard the same line. Returns (text, language code)."""
+        text, lang = self.listen(audio16, expect, strict, quiet=not final, other=other)
         return text, lang or text_language(text, "en")
 
 
@@ -1966,12 +2102,18 @@ def load_asr(engine, device, status, game_mode=True, words=(), asr_model=None):
             log("Qwen3-ASR on the GPU unavailable, using the CPU version:", traceback.format_exc())
             status(f"Qwen3-ASR couldn't use the GPU ({str(e)[:60]}) - using the CPU")
     if gpu is not None:
-        # One recognizer, entirely on the GPU, and every caption is its version from the first time
-        # it shows. (SenseVoice used to write a quick version first, which Qwen3-ASR then rewrote two
-        # lines out of three: it listens in well under a tenth of a second, so there's nothing to
-        # wait for.) SenseVoice isn't loaded at all, so the processor - what Valorant and most
-        # competitive games are short of - is left to the game. Outside Game mode it also writes
-        # the live text while someone is still talking.
+        # Every caption is Qwen3-ASR's version from the first time it shows. In Game mode it is the only
+        # recognizer, entirely on the GPU, so the processor - what Valorant and most competitive games
+        # are short of - is left to the game.
+        if not game_mode:
+            # Outside Game mode SenseVoice, which is very good at Mandarin, hears every line as well, on
+            # the processor: the translator gets both versions and works out what was really said from
+            # them, and SenseVoice writes the live text, so the graphics card is free for the translator.
+            try:
+                gpu.second = SenseVoiceASR(status, False, "cpu")
+                gpu.name += " + SenseVoice"
+            except Exception:
+                log("SenseVoice unavailable, Qwen3-ASR only:", traceback.format_exc())
         return gpu
     ASR_HOST.stop()  # not needed (CPU chosen, other engine, or it failed): free its video memory
     if engine in ("sensevoice", "qwen3"):
@@ -2308,9 +2450,10 @@ class LlamaHost:
     def _start(self, exe, device, key):
         m = LLM_MODELS[key]
         port = _free_port()
-        # Subtitle prompts top out around 1,500 tokens (longest topic, 30 custom words, long lines),
-        # so 2,048 is enough and leaves ~320 MB more video memory for the game than 4,096 did.
-        ctx = str(m.get("ctx") or (8192 if m.get("mmproj") else 2048))
+        # Subtitle prompts top out around 2,700 tokens (Mandarin notes, phrase notes, longest topic, 30 custom words,
+        # long lines, the answer), so 3,072 is enough and leaves ~160 MB more video memory for the game
+        # than 4,096 did.
+        ctx = str(m.get("ctx") or (8192 if m.get("mmproj") else 3072))
         args = [exe, "-m", os.path.join(MODELS_DIR, m["file"]), "--host", "127.0.0.1", "--port", str(port),
                 "-dev", device, "-ngl", "all", "-c", ctx, "-np", "1", "--no-webui",
                 "--reasoning-budget", "0"]
@@ -2602,8 +2745,206 @@ def number_notes(text):
     return notes
 
 
+_SWEARING = re.compile("操你妈|他妈的|他妈|你妈的|你妈|(?<![我妈])妈的|特么")
+# 他妈 that can only be swearing: right after 我 / 你 / 真 and the like, or 他妈的 said on its own
+_SWEARS = re.compile("特么|(?<=[我你真就太都还又也才这那是])他妈(?!妈)|他妈的(?=[，。！？,.!? ]|$)"
+                     "|他妈看[了得]?我(?=[头眼都想就真])")
+_WOMAN = re.compile("我妈|妈妈|她|姐|妹|女朋友|女生|女的|老婆|奶奶|外婆|阿姨|闺蜜")
+_MAN = re.compile("爸|哥|弟|男朋友|男生|男的|老公|爷爷|外公|叔")
+
+
+def probably_she(text, context):
+    """Is 他 in this Mandarin line most likely a woman? Speech recognition writes 他 for 他 and 她 alike
+    (they sound the same); when the lines before it talk about a woman and no man, it's her. 他妈 and
+    friends are swearing, not people, and don't count. Nor does talk of someone's parents (他妈妈, 我们俩的
+    妈妈): the mothers are women, but the 他 whose mom it is can be anyone."""
+    if not re.search("他", _SWEARING.sub("", text)) or re.search("他的?(?:妈妈|爸爸?|爹|父母|家人)", text):
+        return False
+    before = _SWEARING.sub("", " ".join(context or []))
+    return bool(_WOMAN.search(before)) and not _MAN.search(before + _SWEARING.sub("", text))
+
+
+_ABOUT_ME = re.compile("(?:嗯|呃|啊|哎|那|你)*((?:还|又|不|有没有|是不是|会不会)?"
+                       "(?:想|爱|喜欢|记得|在乎|要|恨|怪|等|理|爱不爱|想不想|喜不喜欢)我)(们|妈)")
+
+
+def probably_me(text, context):
+    """想我吗 ("miss me?") is often heard as 想我们 ("miss us") or 想我妈 ("miss my mom"): they sound
+    alike at the end of a line. For a short line that's only that, gives what was most likely said
+    (e.g. 想我), unless the lines before it are about mom (then 想我妈 can be real)."""
+    m = _ABOUT_ME.fullmatch(_PUNCT.sub("", text))
+    if not m:
+        return None
+    if m.group(2) == "妈" and re.search("妈", _SWEARING.sub("", " ".join(context or []))):
+        return None
+    return m.group(1)
+
+
+# How everyday spoken Mandarin is meant, phrase by phrase. Only the notes for phrases that are in the line
+# being translated are sent, right next to that line: a small model heeds a note there far better than one
+# more rule in a long list, and the instructions stay short. Each entry: (the phrase, a note on it) or
+# (the phrase, unless the line also has this, a note on it).
+_CLAUSE = "(?:^|[，。！？!?,.…])[\\s哦啊哎呃嗯唉诶]*"  # the start of the line or of a clause, past any "oh" / "uh"
+_LEAD = "^[\\s哦啊哎呃嗯唉诶，,]*"
+PHRASEBOOK = [(re.compile(e[0]), re.compile(e[1]) if len(e) == 3 else None, e[-1]) for e in (
+    ("我操|卧槽|" + _CLAUSE + "操[！!，,]",
+     "我操 / 卧槽 is \"Fuck!\" / \"Holy shit!\" - not softened to \"Oh man\", \"I swear\" or \"Oh my god\"."),
+    ("我靠", "我靠 is \"Damn!\" / \"Holy crap!\" - not \"Oh my god\" or \"What the hell\"."),
+    (_LEAD + "你?他妈的?[！!。]*$",
+     "你他妈的！ on its own is \"Fuck you!\" / \"Damn it!\" - never \"Fucking!\"."),
+    ("(?<!是)不是[^，。！？!?,]{1,25}吗",
+     "不是…吗？ is a question that expects \"yes\" (\"Didn't you...?\" / \"Aren't you...?\" / \"Isn't it...?\"): "
+     "你不是给他看了吗？ is \"Didn't you show him?\" (he did see it), 你不是要上班吗？ is \"Don't you have "
+     "work?\" (you do), 你不是说要来吗？ is \"Didn't you say you'd come?\""),
+    (_CLAUSE + "不是(?:啊|呀|吧)?[，,]|不是他妈",
+     "不是 at the start is the speaker objecting or cutting in: \"No, wait\" / \"Hold on\" (不是他妈 is \"Wait, "
+     "what the fuck\") - not \"it isn't\" / \"isn't that\"."),
+    (_CLAUSE + "那(?=我|你|他|她|咱|完了|没|不|要是|如果|万一|怎么|为啥|为什么|行|好吧|算了|就|也|还|带)",
+     "那 at the start is \"Then...\" / \"So...\", never \"That's...\": 那我也要 is \"Then I want one too\", "
+     "那完了 is \"I'm screwed then\", 那我要是忘了呢？ is \"So what if I forget?\""),
+    (_LEAD + "(?:对[，,]?)?就是(?:就是)?(?:啊|呀|嘛)?[。！!]*$",
+     "就是 on its own is agreeing: \"Exactly.\" / \"Yeah, that's it.\" - not \"Like\" or \"I mean\"."),
+    (_LEAD + "(?:我)?忘了(?:吧|啊|呀)?[。！!]*$",
+     "忘了 on its own is \"I forgot.\" - not \"Forget it\" (that is 算了)."),
+    (_LEAD + "是(?:的|啊|呀)?[。！!]*$",
+     "是 / 是的 / 是啊 on its own is a reply: \"Yeah.\" / \"Yes.\" / \"Right.\" - not \"It is.\""),
+    (_LEAD + "是吗[？?。！!]*$", "是吗？ on its own is \"Really?\" / \"Is that so?\""),
+    (_LEAD + "就是(?!说|[就是啊呀嘛。！!，,…\\s]*$)",
+     "就是 at the start is filler (\"I mean\" / \"like\"), usually best left out - never \"That's exactly\" / "
+     "\"That's when\"."),
+    (_LEAD + "(?:那个什么|那个啥|那叫什么|那什么)",
+     "那个什么 / 那个啥 at the start is the speaker searching for words (\"um, what was it...\"), not a "
+     "question about a thing: 那个什么是他们不来了吗？ is \"Um, what was it... did they decide not to come?\""),
+    # 呢？ and then something that isn't a question itself (然后呢？你发现啥了？ really is two questions)
+    ("呢[？?](?=\\s*[^\\s？?][^？?]*$)|[A-Za-z一-龥]呢[，,]",
+     "呢 in the middle of the line is only a pause (\"so...\" / \"and then...\" / \"as for...\") that leads "
+     "into the rest of the line, even where the speech recognizer put ？ after it: 那所以呢？我们先来看第一个 "
+     "is \"So, let's look at the first one.\", 然后呢？需要先登录 is \"And then you need to log in first.\", "
+     "person呢，就是人 is \"'Person' just means people.\" Never \"So what?\" / \"Then what?\"."),
+    (_CLAUSE + "我?对(?:啊|呀)", "对啊 is \"Yeah\" / \"Right\" (agreeing), never \"I'm right\"."),
+    (_CLAUSE + "没事", "没事 is \"It's okay\" / \"It's nothing\" / \"Never mind\"."),
+    ("你好[，,]?(?:变态|可爱|坏|讨厌|烦|骚|色|帅|美|漂亮|凶|笨|傻|蠢|呆|萌|搞笑|温柔|厉害|棒|香|甜|狠|过分|幼稚|"
+     "无聊|奇怪|贪心|大方|小气|黏人|粘人|乖|皮|好看|聪明|恶心|牛|酷|性感|涩|闷骚|敷衍|冷漠|高冷)",
+     "你好 + a describing word is \"You're so ...\" (好 means \"so\") - not the greeting \"hello\", even "
+     "where the speech recognizer put a comma in it."),
+    ("(?<![很好太真挺多么这那更最不够])快(?:点儿?)?(?:练|看|去|来|说|走|吃|睡|跑|发|给我|回|起床|开|想|找|写|做|"
+     "帮|选|讲|接|出来|进来|上来|下来|试|过来|亲|抱|叫|答应|告诉|道歉|闭嘴|滚)",
+     "快 + a verb is an order: \"Hurry up and ...\" / \"Go ...\", never \"fast\"."),
+    ("(?<![吃买煎煮炒加来要有打下拿])个(?:蛋蛋?|屁|锤子|毛线?|鸡巴)(?![一-龥]?[糕挞卷壳黄白])",
+     "X个蛋 / X个屁 scoffs at X: \"X, my ass\" (上班个屁 is \"Work, my ass\"). It is not an insult aimed at "
+     "the listener."),
+    ("(?:你|要你|用你|关你)管我|管得着", "你管我 is \"None of your business\" / \"What's it to you?\""),
+    ("又不是(?:没|不)", "又不是没… is \"It's not like I haven't / didn't ...\"."),
+    ("就当(?!时|天|年|场|初)", "就当… is \"Let's just say ...\" / \"Just pretend ...\" (就当我暗恋你吧 is \"Fine, let's "
+     "just say I have a crush on you\")."),
+    ("(?:咋|怎么|为啥|干嘛)又?突然", "咋突然… / 怎么突然… asks why: \"Why ... all of a sudden?\""),
+    ("得(?:着|了|住|下|起)(?:啊|呀)[？?]",
+     "…得着啊？ / …得了啊？ said like this is disbelief, a question that expects \"no\": 这我睡得着啊？ is "
+     "\"How am I supposed to sleep through this?\""),
+    ("(?:给|让|被)(?:你|他|她|我|人家|别人)(?:抱|亲|摸|牵|背|喂|骗|骂|欺负|哄|宠|养|管)",
+     "Whoever comes right after 给 / 让 / 被 is the one doing it: 我给你抱着 is \"you're holding me\", "
+     "让你亲 is \"let you kiss me\"."),
+    ("让(?:你|我|他|她)(?:跟|和)(?:你|我|他|她)",
+     "让A跟B…: A is the one who does it, with B (让你跟他玩 is \"let you play with him\", never \"let him "
+     "play with you\")."),
+    ("当成?是?你?我在",
+     "当成我在… is \"take it as ME doing ...\" - the speaker is the one doing it (当成我在跟你flirt is "
+     "\"take it as me flirting with you\")."),
+    ("比(?:我|你|他|她)(?:早|晚|大|小|高|矮|多|少|快|慢|强|弱|好|差|久|远|近)",
+     "A比B晚 / 早 / 大…: A is the later / earlier / older one (他比我晚一天 is \"he's a day later than me\")."),
+    ("想我(?:吗|嘛|没|了没|了吗)|想不想我|想没想我|有没有想我",
+     "想我吗 / 想我没有 / 想不想我 asks whether the LISTENER misses the speaker: \"Do you miss me?\" / \"Did "
+     "you miss me?\" - never \"I missed you\" (that is 我想你)."),
+    ("了[，,]\\s*又?怕",
+     "V了，怕… is \"I'm afraid ... if I V\" - it hasn't happened yet (我问了，怕你生气 is \"I'm afraid you'll "
+     "be mad if I ask\")."),
+    ("究竟|到底", "究竟 / 到底 is \"exactly\" / \"really\" / \"on earth\" (究竟在哪里？ is \"Where exactly is it?\") - "
+     "it is not swearing."),
+    (_LEAD + "(?:这是?|那是?)?啥(?:啊|呀|玩意儿?|东西)?[？?！!。]*$",
+     "啥 is plain \"what\" (这啥？ is \"What's this?\") - it is not swearing."),
+    ("不打了|还打吗|还打不|打完了|打不打|开始打|刚打完|再打一?(?:把|局|会)|打几(?:把|局)|打了一?(?:把|局)", "电话",
+     "打 with nothing after it is most likely playing (a game, a match): 不打了 is \"stopped playing\", 还打吗 "
+     "is \"Still playing?\". It is a phone call only with 电话."),
+    ("卡了|很卡|好卡|卡住了|卡顿|麦卡|有点卡|太卡", "银行卡|卡片|刷卡|饭卡|房卡|卡里|张卡",
+     "卡 here is about the call or the game: lagging / froze / cut out (你卡了 is \"You're lagging\", 麦卡了 is "
+     "\"your mic cut out\")."),
+    ("喊麦", "台上|舞台|直播|主播|歌|演出|表演",
+     "喊麦 in a conversation is slang for yelling or shouting (raising your voice): 又开始喊麦了 is \"You're "
+     "yelling again\" - not rapping."),
+    ("^(?=.*(?:台上|舞台|直播|主播|歌|演出|表演)).*喊麦", "喊麦 about a performer is MCing / hyping up a crowd."),
+    ("头大|头都大", "头大 is about something being a headache to deal with (看得我头大 is \"it's giving me a "
+     "headache\") - not the size of a head."),
+    ("骚(?!扰)", "牢骚",
+     "骚 said about a person between friends or partners means flirty, cheeky or naughty - never "
+     "\"annoying\", \"sassy\" or \"sly\"."),
+    ("[没不]把.{1,4}放在?心上",
+     "没把你放(在)心上: the person being talked about doesn't care about the listener or isn't taking them "
+     "seriously (感觉没把你放心上 is \"Feels like he doesn't really care about you\")."),
+)]
+PHRASE_NOTES_MAX = 5
+# slang and names a small model gets wrong: (as heard, what it is)
+GLOSSARY = [(re.compile(w), g) for w, g in (
+    ("暗恋", "have a (secret) crush on"), ("损友", "friends who roast each other"),
+    ("撩", "hit on / flirt with"), ("包养", "be someone's sugar daddy / sugar mama"),
+    ("病娇", "obsessively possessive (yandere)"), ("撤回", "unsend (a message)"), ("吃醋", "be jealous"),
+    ("[暧曖暖]昧对象", "someone you're flirting with / seeing casually"), ("精神出轨", "emotional cheating"),
+    ("妇女之[友忧]", "a \"ladies' friend\" (a guy who is friends with lots of girls)"),
+    ("任意门", "the Anywhere Door (from Doraemon)"), ("拉布布", "Labubu (the toy)"),
+    ("犯贱", "being a tease / asking for it"), ("乐在其中", "enjoying it"),
+    ("变态", "a perv / pervy (teasing, between partners)"),
+    ("(?<=[是个像])勺子", "a dummy (dialect for 傻子)"), ("贼(?=[小大好多快慢难香臭贵])", "super"),
+)]
+
+
+def phrase_notes(text):
+    """The notes on everyday phrases that are in this Mandarin line, for the translator."""
+    notes = []
+    for phrase, unless, note in PHRASEBOOK:
+        if len(notes) < PHRASE_NOTES_MAX and phrase.search(text) and not (unless and unless.search(text)):
+            notes.append(note)
+    words = [f"{m.group(0)} = {gloss}" for m, gloss in ((w.search(text), g) for w, g in GLOSSARY) if m]
+    if words:
+        notes.append("Words: " + "; ".join(words[:6]) + ".")
+    return notes
+
+
+# Chinese, Japanese or Korean writing: an English subtitle may have none of it (the viewer can't read it)
+_CJK = re.compile("[぀-ヿ㐀-䶿一-鿿가-힯]")
+
+
+_HEARD = object()  # in the translator's queue: a line to remember, not to translate
+
+
 class _Superseded(Exception):
     """A preview translation stopped part-way: a finished line needs the translator now."""
+
+
+def alt_worth_giving(text, alt):
+    """Is the second listener's version close enough to the line to help the translator? On calls it
+    often mishears short or quiet lines as something else entirely (再下 as 谢谢, 不 as "Yes", 北山 as
+    记得没有), and the translator then goes with the wrong one. So it's only given when the line is long
+    enough to tell, is in the same script, and the two mostly agree."""
+    import difflib
+
+    a, b = _PUNCT.sub("", text).lower(), _PUNCT.sub("", alt or "").lower()
+    if len(a) < 5 or not b or bool(_CJK.search(a)) != bool(_CJK.search(b)):
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.5
+
+
+# A Chinese line that stops on one of these was cut off part-way through a sentence (a pause for breath,
+# or the line running too long): the speaker carries on in the next line.
+_UNFINISHED = re.compile(r"(然后|就是|比较|因为|但是|可是|如果|所以|还是|而且|或者|的话|跟|和|把|被|呃)[。，,.、…]*$")
+
+
+def looks_unfinished(text, lang):
+    return lang in ("zh", "yue") and len(_PUNCT.sub("", text)) >= 6 and bool(_UNFINISHED.search(text.strip()))
+
+
+def short_reply(text, lang):
+    """A line of only a word or two in Chinese, Japanese or Korean (对, 好的, 是吗, 忘了)."""
+    return lang in ("zh", "yue", "ja", "ko") and 0 < len(_CJK.findall(text)) <= 4 and not re.search(
+        r"[A-Za-z]{2,}", text)
 
 
 def _same_words(text):
@@ -2619,7 +2960,7 @@ class Translator(threading.Thread):
         super().__init__(daemon=True)
         self.cfg, self.out = cfg, out
         self.inbox = queue.Queue()
-        self.history = collections.deque(maxlen=3)
+        self.history = collections.deque(maxlen=4)  # the last lines said, translated or not
         self.ready_model = None  # model name once loaded on the GPU
         self.error = None
         self.plock = threading.Lock()
@@ -2629,6 +2970,11 @@ class Translator(threading.Thread):
         # Previews of lines whose last words were already heard: when the finished line turns out to be
         # those same words, after the same earlier lines, its translation is ready at once.
         self.ready = collections.OrderedDict()
+        self.cut_lines = collections.deque(maxlen=20)  # lines cut off while the person was still talking
+        self.open_line = None  # (the cut-off line, its subtitle): the next line carries on from it
+
+    def mark_cut(self, line_id):
+        self.cut_lines.append(line_id)
 
     def _key(self, text, lang, target):
         return _same_words(text), lang, target, tuple(self.history)
@@ -2660,27 +3006,70 @@ class Translator(threading.Thread):
             log(traceback.format_exc())
             return self.error
 
-    def _messages(self, text, lang, context, fix, alt=None, target="en"):
-        system = translation_prompt(target)
+    def _messages(self, text, lang, context, fix, alt=None, target="en", again=None, cut=False, carries=None):
+        """again: what to add when asking a second time because the first answer wasn't usable.
+        cut: the line stops part-way through a sentence. carries: the subtitle of the line before, which
+        stopped part-way; this line carries on from it."""
+        if cut:  # the speech recognizer ends every piece with a full stop, even half a sentence
+            text = re.sub(r"[。.！!]+$", "", text.strip())
+        system = translation_prompt(target, lang)
         topic = (self.cfg.get("topic") or "").strip()
-        words = parse_words(self.cfg.get("words"))
+        words = parse_words(self.cfg)
         if topic:
             system += f"\nWhat the viewer is watching (use it to make sense of unclear words): {topic[:300]}\n"
-        if words:
+        meanings = word_meanings(self.cfg)
+        if words:  # meanings cut short here; a word said in the line gets its whole meaning below
             system += ("Names and terms that come up here (if a word sounds like one of these, it probably is; "
-                       f"keep them as written): {', '.join(words)}\n")
-        ctx = "\n".join(context) if context else "(none)"
-        mixed = " mixed with English" if lang != "en" and re.search(r"[A-Za-z]{2,}", text) else ""
+                       "keep them as written, or as the viewer says they mean): "
+                       + "; ".join(f"{w} = {short_meaning(meanings[w])}" if w in meanings else w for w in words)
+                       + "\n")
+        # a very long earlier line is only context: its ending is enough, and the request stays small
+        ctx = "\n".join(c if len(c) <= 90 else "…" + c[-90:] for c in context) if context else "(none)"
+        mixed =" mixed with English" if lang != "en" and re.search(r"[A-Za-z]{2,}", text) else ""
         user = f"Earlier lines:\n{ctx}\n\nNew line ({LANG_NAME.get(lang, lang)}{mixed}):\n{text}"
         if alt:
             user += f"\n\nA second speech recognizer heard the same line as:\n{alt}"
         notes = number_notes(text) if lang in ("zh", "yue", "ja") else []
         if notes:
             user += "\n\nAmounts said in the new line (worked out for you; keep them in the subtitle): " + "; ".join(notes)
+        me = probably_me(text, context) if lang in ("zh", "yue") else None
+        if me:
+            user += (f"\n\nSpoken 吗 (\"ma\", a question) at the end of a line is often written down as 们 or 妈: "
+                     f"the new line is most likely {me}吗？, asking about the speaker (\"me?\"), not about \"us\" "
+                     "or \"my mom\".")
+        if lang in ("zh", "yue") and _SWEARS.search(text):
+            user += ("\n\nThe new line swears (他妈 / 特么 here is \"fucking\" / \"damn\", nobody's mother): the "
+                     "English subtitle has a swear word too.")
+        if lang in ("zh", "yue") and probably_she(text, context):
+            user += ("\n\nThe earlier lines are about a woman, and spoken 他 and 她 sound the same: 他 / 他的 in the "
+                     "new line is most likely \"she\" / \"her\".")
+        phrases = phrase_notes(text) if lang in ("zh", "yue") and target == "en" else []
+        # the viewer's own word list says what these mean: right next to the line, where it's heeded best
+        phrases = [f"{w} means {m} (from the viewer's own word list)." for w, m in meanings.items()
+                   if w.lower() in text.lower() or (alt and w.lower() in alt.lower())][:4] + phrases
+        if phrases:
+            user += ("\n\nNotes on phrases in the new line (how they are meant in everyday speech):\n"
+                     + "\n".join("- " + n for n in phrases))
+        if carries:
+            user += (f"\n\nThe new line carries straight on from the last earlier line, which stopped part-way "
+                     f"through a sentence and is already on screen as: \"{carries}\"\nTranslate only the new "
+                     "line, so it reads on from that subtitle (start it with \"...\") - don't repeat what's "
+                     "already on screen.")
+        if short_reply(text, lang) and not carries and not cut:
+            user += ("\n\nThe new line is only a word or two: a quick reply or reaction. Translate just those "
+                     "words, about as short as they were said. Don't add who, what or why from the earlier lines, "
+                     "and don't make it into a longer sentence.")
+        if cut:
+            user += ("\n\nThe speaker hasn't finished: the new line stops part-way through a sentence, and the "
+                     "rest comes in the next line. Translate only what is here and end the subtitle with "
+                     "\"...\" where it breaks off. Don't finish the sentence or guess how it ends.")
+        if again:
+            user += "\n\n" + again
         return [{"role": "system", "content": system + reply_format(target, fix)},
                 {"role": "user", "content": user + "\n/no_think"}]
 
-    def translate_text(self, text, lang, context, on_english=None, fix=None, alt=None, target="en"):
+    def translate_text(self, text, lang, context, on_english=None, fix=None, alt=None, target="en", cut=False,
+                       carries=None):
         """Returns (fixed_original, translation into `target`). on_english(text) gets it as it streams in."""
         fix = (lang in FIX_LANGS) if fix is None else fix
         last = [""]
@@ -2689,15 +3078,65 @@ class Translator(threading.Thread):
             eng = english_so_far(acc)
             if target == "en":
                 eng = uncensor(eng)
+                if _CJK.search(eng):  # a word left untranslated: it's put right before anything is shown
+                    return
             if eng and eng != last[0]:
                 last[0] = eng
                 on_english(eng)
 
-        reply = HOST.chat(self.cfg["translator"], self._messages(text, lang, context, fix, alt, target),
+        reply = HOST.chat(self.cfg["translator"], self._messages(text, lang, context, fix, alt, target,
+                                                                 cut=cut, carries=carries),
                           max_tokens=250 if fix else 120, temperature=0.3, timeout=60,
                           on_text=stream if on_english else None)
         fixed, eng = parse_translation(reply, text, alt)
+        if target == "en" and eng and _CJK.search(eng):
+            fixed, eng = self._all_english(fixed, eng, text, lang, context, fix, alt,
+                                           stream if on_english else None, cut, carries)
+        if target == "en" and eng:  # an exclamation (他妈的！) that came out as half a sentence
+            eng = re.sub(r"(^|[.!?]\s+)Fucking([!.])(?=\s|$)", r"\1Fuck\2", eng)
         return fixed, (uncensor(eng) if target == "en" and eng else eng)
+
+    def _all_english(self, fixed, eng, text, lang, context, fix, alt, on_text, cut=False, carries=None):
+        """The viewer can't read the original script, so none of it may stay in an English subtitle.
+        Asks for the line once more; then puts each word still left into English by itself; and a
+        character that even then is left is taken out."""
+        left = lambda s: list(dict.fromkeys(re.findall(f"{_CJK.pattern}+", s)))
+        try:
+            reply = HOST.chat(self.cfg["translator"], self._messages(
+                text, lang, context, fix, alt, target="en",
+                again=f"The viewer can't read {' / '.join(left(eng))[:40]}: write the whole subtitle in "
+                      "English. A word the speaker is talking about is given by its meaning (with its sound "
+                      "in Latin letters in quotes if the sound matters), never in its own script.",
+                cut=cut, carries=carries),
+                max_tokens=250 if fix else 120, temperature=0.3, timeout=60, on_text=on_text)
+            again_fixed, again_eng = parse_translation(reply, text, alt)
+            if again_eng and len("".join(left(again_eng))) < len("".join(left(eng))):
+                fixed, eng = again_fixed, again_eng
+        except _Superseded:  # only a preview, and a finished line is waiting
+            raise
+        except Exception as e:
+            log("Asking for an all-English subtitle failed:", e)
+        for word in left(eng)[:4]:
+            known = next((g for w, g in GLOSSARY if w.search(word)), None)
+            if known:  # slang the model doesn't know: its meaning is in the list
+                eng = eng.replace(word, f" {re.split(' / | [(]', known)[0]} ")
+                continue
+            try:
+                said = HOST.chat(self.cfg["translator"], [
+                    {"role": "system", "content": "You put one word or phrase from a conversation into English. "
+                     "Reply with ONLY the English for it (a few words at most) - no quotes, no notes, and "
+                     "nothing in the original script."},
+                    {"role": "user", "content": f"The line: {text}\nThe word: {word}\n/no_think"}],
+                    max_tokens=20, temperature=0.0, timeout=20)
+            except Exception as e:
+                log("Putting a leftover word into English failed:", e)
+                continue
+            said = (said or "").strip().strip("\"'“”‘’.。").strip()
+            if said and not _CJK.search(said):
+                eng = eng.replace(word, f" {said} ")
+        eng = _CJK.sub("", eng)
+        eng = re.sub(r"\s+([,.!?])", r"\1", re.sub(r"\s{2,}", " ", eng)).strip()
+        return fixed, (eng if re.search("[A-Za-z0-9]", eng) else "…")
 
     def submit(self, line_id, text, lang, alt=None, fix=None, target="en"):
         """alt: how a second recognizer heard the line. fix: also ask for a corrected original.
@@ -2707,6 +3146,12 @@ class Translator(threading.Thread):
             if self.preview_slot and self.preview_slot[0] == line_id:
                 self.preview_slot = None
         self.inbox.put((line_id, text, lang, alt, fix, target))
+
+    def note(self, text, lang=None, spk=None):
+        """A line that isn't being translated (it's already in the caption language) was said: the
+        translator still gets it as one of the earlier lines, in the order things were said."""
+        if self.ready_model and text:
+            self.inbox.put((_HEARD, text, lang, None, False, None))
 
     def preview(self, utt_id, text, lang, target="en"):
         """Offer a still-being-spoken line for a quick early translation."""
@@ -2761,23 +3206,33 @@ class Translator(threading.Thread):
                 continue
             if line_id is None:
                 return
+            if line_id is _HEARD:  # a line that needs no translating: the next ones may follow on from it
+                self.history.append(text)
+                continue
             fixed = text
             try:
                 if not self.ready_model or self.ready_model != self.cfg["translator"]:
                     continue
                 t0 = time.monotonic()
-                plain = not alt and not ((lang in FIX_LANGS) if fix is None else fix)
+                cut = line_id in self.cut_lines or looks_unfinished(text, lang)
+                carries = None
+                if self.open_line and self.history and self.history[-1] == self.open_line[0]:
+                    carries = self.open_line[1]  # nothing else was said in between
+                self.open_line = None
+                plain = not alt and not ((lang in FIX_LANGS) if fix is None else fix) and not cut and not carries
                 early = self.ready.pop(self._key(text, lang, target), None) if plain else None
                 if early:  # these words were translated while they were being said
                     eng = early
                     log(f"  -> {fixed} | {eng}  (translated while it was being said)")
                 else:
                     fixed, eng = self.translate_text(
-                        text, lang, list(self.history), fix=fix, alt=alt, target=target,
-                        on_english=lambda e: self.out.put(("translating", line_id, e)))
+                        text, lang, list(self.history), fix=fix, alt=alt, target=target, cut=cut,
+                        carries=carries, on_english=lambda e: self.out.put(("translating", line_id, e)))
                     log(f"  -> {fixed} | {eng}  ({(time.monotonic() - t0) * 1000:.0f} ms)")
                 if eng:
                     self.out.put(("translated", line_id, eng, fixed))
+                    if cut:
+                        self.open_line = (fixed, eng)
             except Exception as e:
                 log("Translation failed:", e)
             finally:
@@ -2825,17 +3280,39 @@ class Listener(threading.Thread):
             self.out.put(("stopped", self))
 
     # ---- language setting ----
-    def language(self):
+    def language(self, kind=None):
         """The language hint for the speech model: the Spoken language picked. On auto-detect,
         SenseVoice gets the Chinese/Japanese/Korean language usually heard, if there's just one, so a
         line it takes for another of those (Mandarin taken for Cantonese) is read again as that one."""
+        kind = kind or self.asr.kind
         lang = self.cfg.get("language") or ""
-        if not lang and self.asr.kind == "sensevoice":
+        if not lang and kind == "sensevoice":
             usual = [c for c in self.expected()[0] if c in EAST_ASIAN]
             lang = usual[0] if len(usual) == 1 else ""
-        if self.asr.kind == "sensevoice" and lang not in SENSEVOICE_LANGS:
+        if kind == "sensevoice" and lang not in SENSEVOICE_LANGS:
             return ""
         return lang
+
+    def _second(self):
+        """SenseVoice next to Qwen3-ASR (outside Game mode), if it can hear the language being spoken."""
+        second = getattr(self.asr, "second", None)
+        lang = self.cfg.get("language") or ""
+        return second if second and (not lang or lang in SENSEVOICE_LANGS) else None
+
+    def _second_version(self, sv, audio16):
+        """SenseVoice's version of a finished line, for the translator - or '' if it heard no words, or
+        heard a language the speech isn't in."""
+        try:
+            text, det = sv.transcribe(audio16, self.language("sensevoice"), True)
+        except Exception:
+            log(traceback.format_exc())
+            return ""
+        expect, strict = self.expected()
+        if not text or (strict and not fits_language(text, det, expect[0])):
+            return ""
+        if not strict and expect and text_language(text, det) in EAST_ASIAN and text_language(text, det) not in expect:
+            return ""
+        return text
 
     def expected(self):
         """(languages, strict): what speech should be in. A picked Spoken language allows only it and
@@ -2846,10 +3323,10 @@ class Listener(threading.Thread):
             return ([picked, "en"] if picked != "en" else ["en"]), True
         return usual_languages(), False
 
-    def _transcribe(self, audio16, final):
+    def _transcribe(self, audio16, final, other=None):
         if self.asr.kind == "qwen3gpu":
             expect, strict = self.expected()
-            return self.asr.transcribe(audio16, final=final, expect=expect, strict=strict)
+            return self.asr.transcribe(audio16, final=final, expect=expect, strict=strict, other=other)
         if self.asr.kind == "whisper":
             return self.asr.transcribe(audio16, self.language(), final, expect=self.expected()[0])
         return self.asr.transcribe(audio16, self.language(), final)
@@ -2873,13 +3350,30 @@ class Listener(threading.Thread):
         return self.asr.kind != "sensevoice" or not lang or lang in SENSEVOICE_LANGS
 
     # ---- finished lines ----
-    def finish_line(self, audio16):
+    def finish_line(self, audio16, cut=False):
         line_id, self.utt_id = self.utt_id or next(_line_ids), None
+        if cut:
+            self.translator.mark_cut(line_id)
         refiner = getattr(self.asr, "refiner", None)
+        second, heard = self._second(), {}
+        if second:  # SenseVoice listens on the processor while Qwen3-ASR listens on the graphics card
+            other = threading.Thread(target=lambda: heard.update(text=self._second_version(second, audio16)),
+                                     daemon=True)
+            other.start()
+        t0 = time.monotonic()
+
+        def sense_voice():  # (waits for it: it's quicker than Qwen3-ASR, so it's nearly always done)
+            other.join(5)
+            return heard.get("text")
+
         if self.fast_pass_ok():
-            text, det = self._transcribe(audio16, True)
+            text, det = self._transcribe(audio16, True, sense_voice if second else None)
         else:
             text, det = "", self.cfg.get("language") or "en"
+        if second:
+            other.join(5)
+        alt = heard.get("text") or None
+        self._heard_ms = (time.monotonic() - t0) * 1000
         # A line in a language the speech isn't expected in isn't shown: the second listen decides.
         # (Even when told the language, SenseVoice writes Japanese or Korean when it's sure enough.)
         unfit = bool(text) and not self._quick_ok(text, det)
@@ -2891,7 +3385,7 @@ class Listener(threading.Thread):
             return
         spk = self.speakers.identify(audio16) if self.speakers and self.cfg.get("speakers", True) else None
         if not refiner:
-            self._publish("final", line_id, text, det, spk, audio16)
+            self._publish("final", line_id, text, det, spk, audio16, alt=alt)
             return
         if unfit:
             self.refine_q.put((line_id, audio16, "", det, spk, False))
@@ -2978,20 +3472,36 @@ class Listener(threading.Thread):
             text, alt, lang, to = self._japanese(text, alt, lang, to, audio16)
         if self.cfg.get("hide_english") and to is None:
             self.out.put(("retract", line_id))
+            if kind == "final":
+                self.translator.note(text, lang, spk)
             return
         wanted = self._wants_translation(to)
-        self.out.put((kind, line_id, text, lang, wanted, spk, False))
-        log(f"[{lang}] (speaker {spk}) {text}")
+        extra = {"alt": alt} if alt else {}
+        if self.cfg.get("save_audio") and audio16 is not None and len(audio16):
+            saved = getattr(self, "_saved_audio", None)
+            if saved is None or saved[0] != line_id:  # the same line heard again keeps its first file
+                self._saved_audio = saved = (line_id, save_line_audio(audio16))
+            if saved[1]:
+                extra["audio"] = saved[1]
+        self.out.put((kind, line_id, text, lang, wanted, spk, False, extra))
+        heard_ms, self._heard_ms = getattr(self, "_heard_ms", None), None
+        log(f"[{lang}] (speaker {spk}) {text}" + (f"  (heard in {heard_ms:.0f} ms)" if heard_ms else ""))
         if not self.cfg.get("language"):  # only auto-detect learns the usual languages
             note_language(text, lang)
         if not wanted:
+            if kind == "final":
+                self.translator.note(text, lang, spk)
             return
         if self.translator.ready_model:
             differs = alt and _PUNCT.sub("", alt).lower() != _PUNCT.sub("", text).lower()
+            if differs:
+                log(f"  the other listener heard: {alt}")
             # two different Japanese versions: the translator also writes out what was really said,
             # which then replaces the line shown, so the original always matches the translation
             fix = (lang in FIX_LANGS and kind != "refined" and self.asr.kind == "sensevoice") or (
                 lang == "ja" and bool(differs))
+            if differs and lang != "ja" and not alt_worth_giving(text, alt):
+                differs = False  # too far off to help: the translator would only be led astray by it
             self.translator.submit(line_id, text, lang, alt=alt if differs else None, target=to, fix=fix)
         elif whisper:  # no AI translator: fall back to Whisper's own (English only)
             eng = self.asr.translate(audio16, det)
@@ -3021,12 +3531,17 @@ class Listener(threading.Thread):
     # ---- audio loop ----
     @staticmethod
     def _cut_index(chunks, sr):
-        """Where to split a line that has run too long while the person is still talking:
-        the most recent pause, or failing that the quietest moment of the last few seconds."""
+        """Where to split a line that has run too long while the person is still talking: the longest
+        pause in its later part (a breath between phrases, not a gap inside a word; the later one if two
+        are as long), or failing that the quietest moment of the last few seconds."""
         n = len(chunks)
-        for i in range(n - 1, int(n * 0.4), -1):
-            if not chunks[i][1]:
-                return i + 1
+        best, longest, run = None, 0, 0
+        for i in range(int(n * 0.4) + 1, n):
+            run = 0 if chunks[i][1] else run + 1
+            if run and run >= longest:
+                best, longest = i + 1, run
+        if best is not None:
+            return best
         tail = max(1, int(3.0 * sr / max(1, len(chunks[-1][0]))))
         lo = max(1, n - tail)
         energies = [float(np.mean(ch * ch)) for ch, _ in chunks[lo:]]
@@ -3066,7 +3581,7 @@ class Listener(threading.Thread):
                 extra = st["end_quiet"] - int(0.25 * sr)
                 while extra > 0 and len(parts) > 1 and len(parts[-1]) <= extra:
                     extra -= len(parts.pop())
-            self.finish_line(to16k(parts))
+            self.finish_line(to16k(parts), cut=not ended)
 
         while not self.stop_evt.is_set():
             c = self.cfg
@@ -3113,12 +3628,21 @@ class Listener(threading.Thread):
                 # was most of LiveSubs' CPU use while people talked; each line is now decoded once.
                 continue
             now = time.monotonic()
-            if now - last_run < self.asr.live_step or not self.fast_pass_ok():
+            live = self._second()  # SenseVoice writes the live text when it's there (on the processor)
+            step = (live or self.asr).live_step
+            if now - last_run < step or not self.fast_pass_ok():
                 continue
-            text, det = self._transcribe(to16k([ch for ch, _ in chunks]), False)
-            # a graphics card that takes a while over each listen writes the live text less often,
+            if live:
+                try:
+                    text, det = live.transcribe(to16k([ch for ch, _ in chunks]), self.language("sensevoice"), False)
+                except Exception:
+                    log(traceback.format_exc())
+                    text, det = "", ""
+            else:
+                text, det = self._transcribe(to16k([ch for ch, _ in chunks]), False)
+            # a speech model that takes a while over each listen writes the live text less often,
             # so the end of the line is never kept waiting behind it
-            last_run = now + max(0.0, 2 * (time.monotonic() - now) - self.asr.live_step)
+            last_run = now + max(0.0, 2 * (time.monotonic() - now) - step)
             if text and self._quick_ok(text, det):
                 lang, to = self._classify(text, det)
                 if self.cfg.get("hide_english") and to is None:
@@ -3152,6 +3676,7 @@ def _user32():
         u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
         u.GetForegroundWindow.restype = wintypes.HWND
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u.SetForegroundWindow.argtypes = [wintypes.HWND]
         u.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
         u.IsWindow.argtypes = [wintypes.HWND]
@@ -3182,6 +3707,48 @@ def keep_on_top(*wins):
             _user32().SetWindowPos(_hwnd(win), -1, 0, 0, 0, 0, SWP_FLAGS)  # -1 = HWND_TOPMOST
         except Exception as e:
             log("keep_on_top failed:", e)
+
+
+def own_window_in_front():
+    """The LiveSubs window being used right now (control panel, history...), or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import byref, wintypes
+
+        u = _user32()
+        fg = u.GetForegroundWindow()
+        if not fg:
+            return None
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(fg, byref(pid))
+        return fg if pid.value == os.getpid() else None
+    except Exception:
+        return None
+
+
+def keep_under(front, *wins):
+    """Puts windows just under `front` (no longer above everything), without activating them.
+    With several windows, the last one ends up highest."""
+    after = front
+    for win in reversed(wins):
+        try:
+            hwnd = _hwnd(win)
+            _user32().SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_FLAGS)
+            after = hwnd
+        except Exception as e:
+            log("keep_under failed:", e)
+
+
+def bring_to_front(win):
+    """Puts a window above the other normal windows (not above everything), without activating it."""
+    if sys.platform != "win32":
+        win.lift()
+        return
+    try:
+        _user32().SetWindowPos(_hwnd(win), 0, 0, 0, 0, 0, SWP_FLAGS)  # 0 = HWND_TOP
+    except Exception as e:
+        log("bring_to_front failed:", e)
 
 
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
@@ -3229,10 +3796,11 @@ def put_back_on_screen(wins):
             log("Could not show a window again:", e)
 
 
-def game_safe(win, click_through=False):
-    """No focus, no taskbar button, not in Alt+Tab; optionally lets clicks pass through."""
+def game_safe(win, click_through=False, on_top=True):
+    """No focus, no taskbar button, not in Alt+Tab; optionally lets clicks pass through.
+    on_top=False: other windows can go over it (Alt+Tab, opening another window)."""
     if sys.platform != "win32":
-        win.attributes("-topmost", True)
+        win.attributes("-topmost", on_top)
         return
     try:
         u, hwnd = _user32(), _hwnd(win)
@@ -3241,7 +3809,8 @@ def game_safe(win, click_through=False):
         style &= ~0x40000                     # not APPWINDOW
         style = (style | 0x20) if click_through else (style & ~0x20)  # TRANSPARENT = click-through
         u.SetWindowLongW(hwnd, -20, style)
-        u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_FLAGS | 0x0020)  # + FRAMECHANGED
+        # -1 / -2: above everything or not; + FRAMECHANGED
+        u.SetWindowPos(hwnd, -1 if on_top else -2, 0, 0, 0, 0, SWP_FLAGS | 0x0020)
     except Exception as e:
         log("Window setup failed:", e)
 
@@ -3369,6 +3938,7 @@ class Overlay:
         self.faded = self.user_hidden = False
         self.paused = False  # off screen for a screenshot, whatever is said meanwhile
         self.last_activity = self._last_top = time.monotonic()
+        self._under = None  # the LiveSubs window the captions are kept under while it's being used
         self.lines = []      # finished lines: dicts {id, orig, lang, eng, needs, spk}
         self.spk_seen = set()  # speaker tags only appear once 2+ different voices have been heard
         self.live = None     # line being spoken right now: {orig, lang}
@@ -3566,9 +4136,10 @@ class Overlay:
             text, color = self.status_text
             self._label(text, self._font("en", True), color, 0)
         else:
+            # The line being spoken comes on top of the finished lines: when someone carries on their
+            # sentence after a pause, the part before it stays up (dimmed) until the new part is finished.
             keep = max(1, int(self.cfg.get("history", 3)))
-            n_old = keep - 1 if self.live else keep
-            shown = self._current()[-n_old:] if n_old > 0 else []
+            shown = self._current()[-keep:]
             for i, ln in enumerate(shown):
                 state = "new" if (i == len(shown) - 1 and not self.live) else "old"
                 self._draw_line(ln, state, i == 0)
@@ -3672,7 +4243,7 @@ class Overlay:
 
     def _time_on_screen(self):
         """How long the captions stay up after the last thing was said: long enough to read the newest
-        line (about 15 letters, or 6 Chinese, Japanese or Korean characters, a second), at least 2.5
+        line (about 12 letters, or 5 Chinese, Japanese or Korean characters, a second), at least 3
         seconds, and never more than the Hold setting (0 = they never go away)."""
         hold = float(self.cfg["hold"])
         current = self._current()
@@ -3682,21 +4253,29 @@ class Overlay:
         # the translation is what's read (what was said sits above it, small)
         text = ln["orig"] if self.cfg["show"] == "original" or not ln.get("eng") else ln["eng"]
         wide = len(re.findall("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
-        return min(hold, max(2.5, 1.0 + (len(text) - wide) / 15 + wide / 6))
+        return min(hold, max(3.0, 1.5 + (len(text) - wide) / 12 + wide / 5))
 
     def tick(self, listening):
         now = time.monotonic()
         hold = self._time_on_screen()
-        if listening and not self.faded and hold > 0 and now - self.last_activity > hold:
+        # Nothing left to show (live text for a sound that turned out not to be words): no empty box
+        empty = not (self.status_text or self.live or self._current())
+        if listening and not self.faded and (empty or (hold > 0 and now - self.last_activity > hold)):
             self.faded = True
             self._update_layers()  # nobody's talking: take the captions off screen
             for ln in self.lines:  # ...for good: whoever speaks next starts with an empty box
                 ln["gone"] = True
             self.live = None
             self._redraw()
-        if self.shown and now - self._last_top > 2:
-            self._last_top = now
-            keep_on_top(self.back, self.win)  # stay above games/videos without stealing focus
+        if self.shown:
+            mine = own_window_in_front()
+            if mine:  # using LiveSubs (history, settings): the captions go behind it
+                if mine != self._under:
+                    self._under = mine
+                    keep_under(mine, self.back, self.win)
+            elif self._under or now - self._last_top > 2:
+                self._under, self._last_top = None, now
+                keep_on_top(self.back, self.win)  # stay above games/videos without stealing focus
 
     # ---- mouse ----
     def flash(self, text, color="#9ad0ff"):
@@ -4215,11 +4794,13 @@ def loaded_model(cfg):
 
 def translate_screen_text(texts, cfg, job, status=log, model=VISION_MODEL):
     prompt = screen_prompt(cfg.get("target") or "en")
-    topic, words = (cfg.get("topic") or "").strip(), parse_words(cfg.get("words"))
+    topic, words = (cfg.get("topic") or "").strip(), parse_words(cfg)
     if topic:
         prompt += f"\nWhat's on screen: {topic}"
     if words:
-        prompt += "\nNames and terms that may appear: " + ", ".join(words)
+        meanings = word_meanings(cfg)
+        prompt += "\nNames and terms that may appear: " + "; ".join(
+            f"{w} ({short_meaning(meanings[w])})" if w in meanings else w for w in words)
     items = "\n".join(f"{i}. {' '.join(t.split())}" for i, t in enumerate(texts, 1))
     status(f"Translating {len(texts)} line{'' if len(texts) == 1 else 's'}...")
     reply = HOST.chat(model, [{"role": "system", "content": prompt}, {"role": "user", "content": items}],
@@ -4482,9 +5063,10 @@ class LensView:
         self.english = ""
         self.full = False
         self.hint = self.pill = None
-        # created once and hidden, so showing it later never takes focus from the game
+        # created once and hidden, so showing it later never takes focus from the game. Not kept above
+        # everything: switching to another window (Alt+Tab, the history) puts that window over it.
         w.geometry("1x1+-200+-200")
-        game_safe(w)
+        game_safe(w, on_top=False)
         set_window_alpha(w, 1.0)
         show_window(w, False)
 
@@ -4515,7 +5097,7 @@ class LensView:
         self.win.geometry(f"{cw + 2 * b}x{ch + 2 * b}+{x - b}+{gy}")
         if not self.is_open:
             show_window(self.win, True)
-            keep_on_top(self.win)
+            bring_to_front(self.win)
             self.is_open = True
 
     def set_hint(self, text):
@@ -4690,6 +5272,13 @@ class History:
         except Exception as ex:
             log("Couldn't save history:", ex)
             return
+        if e.get("audio"):
+            try:
+                with open(os.path.join(TRAINING_DIR, "lines.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps({k: e.get(k) for k in ("audio", "t", "spk", "lang", "heard", "other_heard",
+                                                              "orig", "eng")}, ensure_ascii=False) + "\n")
+            except Exception as ex:
+                log("Couldn't save the line for training:", ex)
         if not self.on_disk:
             self.on_disk = True
             self.clean_up()  # this session is now one of the kept ones
@@ -4705,8 +5294,10 @@ class History:
             except Exception:
                 log(traceback.format_exc())
 
-    def line(self, line_id, orig, lang, needs_english, spk):
+    def line(self, line_id, orig, lang, needs_english, spk, extra=None):
         e = {"kind": "speech", "t": time.time(), "spk": spk, "lang": lang, "orig": orig, "eng": None}
+        if extra and extra.get("audio"):  # what's needed to teach the AI: the sound, and both hearings
+            e["audio"], e["heard"], e["other_heard"] = extra["audio"], orig, extra.get("alt")
         if needs_english:
             self.pending[line_id] = e
         else:
@@ -4752,27 +5343,29 @@ class HistoryWindow:
                 w.iconbitmap(icon)
             except Exception:
                 pass
+        themed_window(w)
 
-        top = ttk.Frame(w, padding=(10, 10, 10, 6))
+        top = ttk.Frame(w, padding=(14, 14, 14, 10))
         top.pack(fill="x")
-        ttk.Label(top, text="Session").pack(side="left")
+        ttk.Label(top, text="Session", style="Muted.TLabel").pack(side="left")
         self.session_cb = ttk.Combobox(top, state="readonly", width=22)
         self.session_cb.pack(side="left", padx=(6, 12))
         self.session_cb.bind("<<ComboboxSelected>>", lambda e: self.reload())
-        ttk.Label(top, text="Search").pack(side="left")
+        ttk.Label(top, text="Search", style="Muted.TLabel").pack(side="left")
         self.search = tk.StringVar()
         ent = ttk.Entry(top, textvariable=self.search)
         ent.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.search.trace_add("write", lambda *a: self.render())
 
-        mid = ttk.Frame(w, padding=(10, 0, 10, 0))
+        mid = ttk.Frame(w, padding=(14, 0, 14, 0))
         mid.pack(fill="both", expand=True)
-        self.text = tk.Text(mid, bg=BG, fg="#e8e8e8", insertbackground="white", relief="flat",
-                            wrap="word", padx=12, pady=10, spacing1=2, font=("Segoe UI", 11),
-                            cursor="arrow")
-        sb = ttk.Scrollbar(mid, command=self.text.yview)
+        self.text = tk.Text(mid, bg=THEMES["dark"]["card"], fg="#e8e8e8", insertbackground="white", relief="flat",
+                            wrap="word", padx=16, pady=12, spacing1=2, font=("Segoe UI", 11),
+                            cursor="arrow", highlightthickness=1, highlightbackground=UI["border"],
+                            highlightcolor=UI["border"], selectbackground=UI["accent"])
+        sb = ttk.Scrollbar(mid, command=self.text.yview, style="Thin.Vertical.TScrollbar")
         self.text.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
+        sb.pack(side="right", fill="y", padx=(6, 0))
         self.text.pack(side="left", fill="both", expand=True)
         self.text.tag_configure("time", foreground="#7b8594", font=("Consolas", 9))
         self.text.tag_configure("who", foreground="#9aa4b2", font=("Segoe UI", 9, "bold"))
@@ -4785,7 +5378,7 @@ class HistoryWindow:
         # read-only, but text can still be selected and copied
         self.text.bind("<Key>", lambda e: None if (e.state & 0x4 and e.keysym.lower() in ("c", "a")) else "break")
 
-        bot = ttk.Frame(w, padding=10)
+        bot = ttk.Frame(w, padding=14)
         bot.pack(fill="x", side="bottom", before=mid)  # stays visible when the window is made small
         ttk.Button(bot, text="Export...", command=self.export).pack(side="right")
 
@@ -4906,6 +5499,965 @@ class HistoryWindow:
 
 
 # --------------------------------------------------------------------------
+# Updating by itself: the newest version is fetched in the background and put in place the next time
+# LiveSubs opens (or straight away, with "Restart to update"). Only the program's own files change:
+# the AI models, settings, chat logs and saved sounds aren't in the download, so they're never touched.
+# --------------------------------------------------------------------------
+UPDATE_REPO = "ssw236/LiveSubs"
+UPDATE_DIR = os.path.join(APP_DIR, "update")
+UPDATE_ZIP = f"https://github.com/{UPDATE_REPO}/archive/refs/heads/main.zip"
+UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/commits/main"
+
+
+def _update_path(*parts):
+    return os.path.join(UPDATE_DIR, *parts)
+
+
+def update_blocked():
+    """Why this folder isn't updated by LiveSubs itself, or ''."""
+    if os.path.isdir(os.path.join(APP_DIR, ".git")):
+        return "This folder is kept up to date with git"
+    return ""
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(path + ".tmp", path)
+
+
+def _file_hash(path):
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def newest_version_id(timeout=10):
+    """The id of the newest version on GitHub (its commit)."""
+    req = urllib.request.Request(UPDATE_API, headers={"Accept": "application/vnd.github.sha",
+                                                      "User-Agent": "LiveSubs-updater"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        sha = r.read(100).decode("ascii", "ignore").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError("GitHub's answer wasn't a version id")
+    return sha
+
+
+def check_for_update():
+    """Looks for a newer version and, if there is one, downloads the files that changed and keeps them
+    ready in the update folder. Returns 'up to date', 'ready' or a reason it couldn't check."""
+    import hashlib
+    import shutil
+    import zipfile
+
+    why = update_blocked()
+    if why:
+        return why
+    sha = newest_version_id()
+    if _read_json(_update_path("installed.json")).get("sha") == sha:
+        return "up to date"
+    if _read_json(_update_path("ready.json")).get("sha") == sha:
+        return "ready"
+    staged = _update_path("staged")
+    shutil.rmtree(staged, ignore_errors=True)
+    for name in ("ready.json",):
+        try:
+            os.remove(_update_path(name))
+        except OSError:
+            pass
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    zpath = _update_path("download.zip")
+    download(UPDATE_ZIP, zpath, lambda s: None, "the update")
+    changed = []
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            for info in z.infolist():
+                name = info.filename.replace("\\", "/")
+                if info.is_dir() or "/" not in name:
+                    continue
+                rel = name.split("/", 1)[1]  # inside "LiveSubs-main/"
+                parts = rel.split("/")
+                if not rel or rel.startswith("/") or ".." in parts or ":" in rel:
+                    continue  # never anything outside the LiveSubs folder
+                data = z.read(info)
+                mine = os.path.join(APP_DIR, *parts)
+                if os.path.isfile(mine) and _file_hash(mine) == hashlib.sha256(data).hexdigest():
+                    continue
+                out = os.path.join(staged, *parts)
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with open(out, "wb") as f:
+                    f.write(data)
+                changed.append(rel)
+    finally:
+        try:
+            os.remove(zpath)
+        except OSError:
+            pass
+    if not changed:  # the files are already the newest ones
+        _write_json(_update_path("installed.json"), {"sha": sha})
+        shutil.rmtree(staged, ignore_errors=True)
+        return "up to date"
+    _write_json(_update_path("ready.json"), {"sha": sha, "files": changed, "setup": "requirements.txt" in changed,
+                                             "when": time.strftime("%Y-%m-%d %H:%M")})
+    log(f"Updater: {len(changed)} changed file(s) downloaded ({', '.join(changed[:6])}); used next time LiveSubs opens")
+    return "ready"
+
+
+def update_ready():
+    return bool(_read_json(_update_path("ready.json")).get("files")) and not update_blocked()
+
+
+def apply_update():
+    """Puts a downloaded update in place. Returns 'restart', 'setup' (new parts to install first) or ''."""
+    import shutil
+
+    ready = _read_json(_update_path("ready.json"))
+    if not ready.get("files") or update_blocked():
+        return ""
+    staged = _update_path("staged")
+    failed = []
+    for rel in ready["files"]:
+        src, dst = os.path.join(staged, *rel.split("/")), os.path.join(APP_DIR, *rel.split("/"))
+        if not os.path.isfile(src):
+            continue
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst + ".new")
+            os.replace(dst + ".new", dst)
+        except OSError as e:
+            failed.append(rel)
+            log(f"Updater: couldn't replace {rel}: {e}")
+            try:
+                os.remove(dst + ".new")
+            except OSError:
+                pass
+    if failed:  # tried again next time
+        return ""
+    _write_json(_update_path("installed.json"), {"sha": ready["sha"]})
+    try:
+        os.remove(_update_path("ready.json"))
+    except OSError:
+        pass
+    shutil.rmtree(staged, ignore_errors=True)
+    log(f"Updater: {len(ready['files'])} file(s) updated")
+    return "setup" if ready.get("setup") else "restart"
+
+
+def restart_livesubs(how="restart"):
+    """Opens LiveSubs again (this copy then closes). 'setup': LiveSubs.exe installs the new parts first."""
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    exe = os.path.join(APP_DIR, "LiveSubs.exe")
+    if how == "setup" and os.path.isfile(exe):
+        log("Updater: this version needs new parts, so setup runs now")
+        subprocess.Popen([exe, "--setup-only"], cwd=APP_DIR, creationflags=flags)
+        return
+    log("Updater: restarting into the new version")
+    subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:], cwd=APP_DIR)
+
+
+# --------------------------------------------------------------------------
+# Look of the windows: near-black with soft coloured glows, rounded cards
+# --------------------------------------------------------------------------
+THEMES = {
+    "dark": {"bg": "#0c0e13", "card": "#15171e", "card2": "#22252f", "field": "#1b1e27", "border": "#2d313d",
+             "text": "#eceef3", "muted": "#a3a9b6", "faint": "#717887",
+             "accent": "#5b67f1", "accent_hi": "#6e79f4", "hover": "#2a2e3a", "off": "#323644",
+             "off_knob": "#c3c8d2", "dis": "#1e2129", "btn_dis": "#191b22", "accent_dis": "#2f3577",
+             "card_fill": (21, 23, 30, 232), "card_edge": (255, 255, 255, 20), "divider": (255, 255, 255, 13),
+             "nav_pick": (91, 103, 241, 44), "nav_hover": (255, 255, 255, 10), "accent_text": "#8f98ff",
+             "head": ((31, 36, 74, 240), (44, 33, 70, 240)), "scroll": "#333846", "scroll_hi": "#404656",
+             "glows": (("#3d4fd1", 0.36), ("#1b6b58", 0.16), ("#8d2d4a", 0.18), ("#6a3bb0", 0.24)),
+             "dark_title": 1},
+    "light": {"bg": "#f1f2f7", "card": "#ffffff", "card2": "#f4f5f9", "field": "#f6f7fa", "border": "#dcdfe7",
+              "text": "#181b23", "muted": "#5d6472", "faint": "#8a909c",
+              "accent": "#4f5ce0", "accent_hi": "#606ce6", "hover": "#e9ebf2", "off": "#d3d7e0",
+              "off_knob": "#ffffff", "dis": "#e8eaef", "btn_dis": "#f1f2f6", "accent_dis": "#b8bdf0",
+              "card_fill": (255, 255, 255, 236), "card_edge": (20, 24, 40, 22), "divider": (20, 24, 40, 15),
+              "nav_pick": (79, 92, 224, 30), "nav_hover": (20, 24, 40, 9), "accent_text": "#4f5ce0",
+              "head": ((226, 230, 255, 245), (240, 230, 253, 245)), "scroll": "#cdd1da", "scroll_hi": "#b6bcc8",
+              "glows": (("#9aa8ff", 0.40), ("#9fe0c6", 0.22), ("#ffb3c1", 0.26), ("#cdb3ff", 0.30)),
+              "dark_title": 0},
+}
+THEME_CHOICES = {"Auto": "system", "Dark": "dark", "Light": "light"}
+UI = dict(THEMES["dark"], name="dark")
+
+
+def windows_uses_light():
+    """Is Windows set to light mode for apps?"""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 1
+    except Exception:
+        return False
+
+
+def use_theme(choice):
+    """choice: 'system', 'dark' or 'light'. Sets the colours every window is drawn with."""
+    name = choice if choice in THEMES else ("light" if windows_uses_light() else "dark")
+    UI.clear()
+    UI.update(THEMES[name])
+    UI["name"] = name
+    return name
+UI_FONT, UI_BOLD = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
+UI_SMALL, UI_H2, UI_TITLE = ("Segoe UI", 9), ("Segoe UI Semibold", 12), ("Segoe UI", 22, "bold")
+
+
+def themed_window(win):
+    """Title bar (Windows 10/11) and background in the theme's colours; returns the background colour."""
+    win.configure(bg=UI["bg"])
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            win.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or int(win.wm_frame(), 16)
+            on = ctypes.c_int(UI["dark_title"])
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4)
+            # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED: draw the title bar again now
+            ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        except Exception:
+            pass
+    return UI["bg"]
+
+
+def setup_theme(root):
+    """Styles for every ttk widget, in the current colours. Call again to recolour them."""
+    from tkinter import ttk
+
+    bg = themed_window(root)
+    s = ttk.Style(root)
+    s.theme_use("clam")
+    c = UI
+    root.option_add("*TCombobox*Listbox.background", c["card2"])
+    root.option_add("*TCombobox*Listbox.foreground", c["text"])
+    root.option_add("*TCombobox*Listbox.selectBackground", c["accent"])
+    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    root.option_add("*TCombobox*Listbox.font", UI_FONT)
+    root.option_add("*TCombobox*Listbox.relief", "flat")
+    root.option_add("*TCombobox*Listbox.borderWidth", 0)
+    edges = dict(bordercolor=c["border"], lightcolor=c["border"], darkcolor=c["border"])
+    s.configure(".", background=bg, foreground=c["text"], font=UI_FONT, troughcolor=c["field"],
+                focuscolor=c["accent"], selectbackground=c["accent"], selectforeground="#ffffff",
+                insertcolor=c["text"], **edges)
+    s.configure("TFrame", background=bg)
+    s.configure("Card.TFrame", background=c["card"], relief="solid", borderwidth=1, **edges)
+    s.configure("Plain.TFrame", background=c["card"], borderwidth=0)
+    for name, back in (("", bg), ("Card.", c["card"])):
+        s.configure(f"{name}TLabel", background=back, foreground=c["text"])
+        s.configure(f"{name}Muted.TLabel", background=back, foreground=c["muted"])
+        s.configure(f"{name}Faint.TLabel", background=back, foreground=c["faint"], font=UI_SMALL)
+        s.configure(f"{name}TCheckbutton", background=back, foreground=c["text"],
+                    indicatorbackground=c["field"], indicatorforeground="#ffffff", indicatormargin=(0, 0, 8, 0),
+                    upperbordercolor=c["border"], lowerbordercolor=c["border"])
+        s.map(f"{name}TCheckbutton", background=[("active", back)],
+              indicatorbackground=[("selected", c["accent"]), ("active", c["hover"])],
+              foreground=[("disabled", c["faint"])])
+    s.configure("TButton", background=c["card2"], foreground=c["text"], padding=(12, 6), relief="flat", **edges)
+    s.map("TButton", background=[("disabled", c["card"]), ("pressed", c["accent"]), ("active", c["hover"])],
+          foreground=[("disabled", c["faint"])])
+    s.configure("Primary.TButton", background=c["accent"], foreground="#ffffff", bordercolor=c["accent"],
+                lightcolor=c["accent"], darkcolor=c["accent"])
+    s.map("Primary.TButton", background=[("pressed", c["accent"]), ("active", c["accent_hi"])])
+    field = dict(fieldbackground=c["field"], foreground=c["text"], background=c["card2"],
+                 arrowcolor=c["muted"], insertcolor=c["text"], padding=(8, 5), **edges)
+    s.configure("TCombobox", **field)
+    s.configure("TCombobox", background=c["field"], arrowsize=13)
+    s.configure("TEntry", **field)
+    # inside the rounded fields the panel draws: no box of their own
+    flat = dict(bordercolor=c["field"], lightcolor=c["field"], darkcolor=c["field"], background=c["field"],
+                fieldbackground=c["field"], foreground=c["text"], arrowcolor=c["muted"], insertcolor=c["text"],
+                padding=(4, 2), arrowsize=13)
+    s.configure("Field.TCombobox", **flat)
+    s.configure("Field.TEntry", **flat)
+    s.map("Field.TEntry", bordercolor=[("focus", c["field"])], lightcolor=[("focus", c["field"])],
+          darkcolor=[("focus", c["field"])])
+    s.map("Field.TCombobox", bordercolor=[("focus", c["field"])], lightcolor=[("focus", c["field"])],
+          darkcolor=[("focus", c["field"])])
+    for name in ("TCombobox", "Field.TCombobox"):
+        s.map(name, fieldbackground=[("disabled", c["field"] if name.startswith("Field") else c["card"]),
+                                     ("readonly", c["field"])],
+              foreground=[("disabled", c["faint"])],
+              background=[("active", c["field"] if name.startswith("Field") else c["hover"])],
+              selectbackground=[("readonly", c["field"])], selectforeground=[("readonly", c["text"])],
+              arrowcolor=[("disabled", c["faint"]), ("active", c["text"])])
+    s.configure("TScrollbar", background=c["card2"], troughcolor=c["card"], arrowcolor=c["muted"], **edges)
+    s.configure("Treeview", background=c["field"], fieldbackground=c["field"], foreground=c["text"],
+                rowheight=28, borderwidth=0)
+    s.map("Treeview", background=[("selected", c["accent"])], foreground=[("selected", "#ffffff")])
+    s.configure("Treeview.Heading", background=c["card2"], foreground=c["muted"], relief="flat",
+                font=UI_BOLD, padding=(6, 5))
+    s.map("Treeview.Heading", background=[("active", c["hover"])])
+    s.configure("Field.Treeview", background=c["field"], fieldbackground=c["field"], foreground=c["text"],
+                rowheight=30, borderwidth=0, bordercolor=c["field"], lightcolor=c["field"], darkcolor=c["field"])
+    s.configure("Field.Treeview.Heading", background=c["field"], foreground=c["faint"], relief="flat",
+                font=UI_SMALL, padding=(6, 4), bordercolor=c["field"], lightcolor=c["field"], darkcolor=c["field"])
+    s.map("Field.Treeview.Heading", background=[("active", c["field"])])
+    s.layout("Field.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+    s.layout("Thin.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+        ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    s.configure("Thin.Vertical.TScrollbar", troughcolor=c["field"], background=c["scroll"], arrowsize=8,
+                bordercolor=c["field"], lightcolor=c["scroll"], darkcolor=c["scroll"], gripcount=0)
+    s.map("Thin.Vertical.TScrollbar", background=[("active", c["scroll_hi"])])
+    s.configure("TLabelframe", background=c["card"], relief="solid", borderwidth=1, **edges)
+    s.configure("TLabelframe.Label", background=c["card"], foreground=c["muted"], font=UI_BOLD)
+    s.configure("TSeparator", background=c["border"])
+    return bg
+
+
+def text_box(parent, **kw):
+    """A multi-line text box in the dark style."""
+    import tkinter as tk
+
+    return tk.Text(parent, bg=UI["field"], fg=UI["text"], insertbackground=UI["text"], relief="flat",
+                   highlightthickness=1, highlightbackground=UI["border"], highlightcolor=UI["accent"],
+                   selectbackground=UI["accent"], font=UI_FONT, padx=6, pady=4, **kw)
+
+
+def _rgb(color):
+    color = color.lstrip("#")
+    return tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _rgba(color):
+    return (*_rgb(color), 255) if isinstance(color, str) else tuple(color)
+
+
+def _round_masks(w, h, r, line):
+    """The shape of a rounded box and its outline ring, as greyscale masks with smooth corners. Only a small
+    box is drawn (4x bigger, then shrunk); its straight middle is stretched to size, so big boxes are quick."""
+    from PIL import Image, ImageDraw
+
+    k = 4
+    r = max(0, min(r, w // 2, h // 2))
+
+    def draw(bw, bh):
+        shape, ring = Image.new("L", (bw * k, bh * k), 0), Image.new("L", (bw * k, bh * k), 0)
+        box = (0, 0, bw * k - 1, bh * k - 1)
+        ImageDraw.Draw(shape).rounded_rectangle(box, r * k, fill=255)
+        if line:
+            ImageDraw.Draw(ring).rounded_rectangle(box, r * k, outline=255, width=line * k)
+        return shape.resize((bw, bh), Image.LANCZOS), ring.resize((bw, bh), Image.LANCZOS)
+
+    c = max(r, line) + 4  # the corner part, kept as drawn
+    n = 2 * c + 2
+    if w < n or h < n:
+        return draw(w, h)
+
+    def stretch(small):
+        out = Image.new("L", (w, h), small.getpixel((n // 2, n // 2)))
+        near = Image.NEAREST
+        out.paste(small.crop((c, 0, n - c, c)).resize((w - 2 * c, c), near), (c, 0))
+        out.paste(small.crop((c, n - c, n - c, n)).resize((w - 2 * c, c), near), (c, h - c))
+        out.paste(small.crop((0, c, c, n - c)).resize((c, h - 2 * c), near), (0, c))
+        out.paste(small.crop((n - c, c, n, n - c)).resize((c, h - 2 * c), near), (w - c, c))
+        for sx, sy, dx, dy in ((0, 0, 0, 0), (n - c, 0, w - c, 0), (0, n - c, 0, h - c), (n - c, n - c, w - c, h - c)):
+            out.paste(small.crop((sx, sy, sx + c, sy + c)), (dx, dy))
+        return out
+
+    shape, ring = draw(n, n)
+    return stretch(shape), stretch(ring)
+
+
+def rounded_image(w, h, r, fill, outline=None, line=1, gradient=None):
+    """A smooth-edged rounded box as a PIL image. fill/outline: '#rrggbb' or (r, g, b, a);
+    gradient: (left colour, right colour) instead of fill."""
+    from PIL import Image, ImageChops
+
+    w, h = max(1, int(w)), max(1, int(h))
+    shape, ring = _round_masks(w, h, int(r), line if outline else 0)
+    if gradient:
+        ramp = Image.linear_gradient("L").transpose(Image.ROTATE_90).resize((w, h))
+        body = Image.composite(Image.new("RGBA", (w, h), _rgba(gradient[1])),
+                               Image.new("RGBA", (w, h), _rgba(gradient[0])), ramp)
+    else:
+        body = Image.new("RGBA", (w, h), _rgba(fill))
+    body.putalpha(ImageChops.multiply(body.getchannel("A"), shape))
+    if outline:
+        oc = _rgba(outline)
+        edge = Image.new("RGBA", (w, h), oc)
+        edge.putalpha(ImageChops.multiply(ring, Image.new("L", (w, h), oc[3])))
+        body = Image.alpha_composite(body, edge)
+    return body
+
+
+def backdrop_image(w, h, pal=None):
+    """The window's background, with soft coloured glows in the corners."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    pal = pal or UI
+    sw, sh = max(1, w // 6), max(1, h // 6)
+    im = Image.new("RGB", (sw, sh), _rgb(pal["bg"]))
+    spots = ((0.30, -0.08, 0.42), (0.02, 1.05, 0.36), (1.0, 1.0, 0.40), (0.98, -0.1, 0.25))
+    for (fx, fy, fr), (color, strength) in zip(spots, pal["glows"]):
+        glow = Image.new("L", (sw, sh), 0)
+        r = fr * sw
+        ImageDraw.Draw(glow).ellipse((fx * sw - r, fy * sh - r, fx * sw + r, fy * sh + r), fill=int(255 * strength))
+        glow = glow.filter(ImageFilter.GaussianBlur(r * 0.55))
+        im = Image.composite(Image.new("RGB", (sw, sh), _rgb(color)), im, glow)
+    return im.resize((w, h), Image.BICUBIC).convert("RGBA")
+
+
+PANELS = []  # every Panel on screen, so new colours can be put on all of them at once
+_ROLES = ("text", "muted", "faint", "accent")
+
+
+def _icon_font():
+    import tkinter.font as tkfont
+
+    names = set(tkfont.families())
+    return next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in names), "Segoe UI Symbol")
+
+
+class Panel:
+    """A window drawn on one canvas: a background picture (glows, rounded cards and fields), with text and
+    controls on top. It can hold pages, only one shown at a time, and can take new colours in place.
+    Sizes are given at 100% and grown for the screen's scaling."""
+
+    def __init__(self, root):
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        self.tk, self.tkfont = tk, tkfont
+        self.S = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        self.c = tk.Canvas(root, highlightthickness=0, bd=0, bg=UI["bg"])
+        self.shapes = []   # on the background: (page, kind, x, y, w, h, radius, fill, edge, gradient) - colour keys
+        self.texts = []    # (canvas item, colour key or None)
+        self.widgets = []  # controls that draw themselves; each has retheme()
+        self.combos = []
+        self.hooks = []    # anything else to do when the colours change
+        self.photos = []
+        self._fonts = {}
+        self._backs = {}   # (theme, page) -> background picture
+        self.group = None  # the page being built (None: on every page)
+        self.pages, self.page, self.on_page = [], None, None
+        self.size = (1, 1)
+        self.bg = None
+        PANELS.append(self)
+        self.c.bind("<Destroy>", lambda e: e.widget is self.c and self in PANELS and PANELS.remove(self))
+
+    def p(self, v):
+        return int(round(v * self.S))
+
+    def photo(self, pil):
+        from PIL import ImageTk
+
+        ph = ImageTk.PhotoImage(pil)
+        self.photos.append(ph)
+        return ph
+
+    def font(self, spec):
+        if spec not in self._fonts:
+            self._fonts[spec] = self.tkfont.Font(font=spec)
+        return self._fonts[spec]
+
+    def fit(self, text, spec, width):
+        """text, cut short with … so it fits in `width` (at 100%)."""
+        f, limit = self.font(spec), self.p(width)
+        if f.measure(text) <= limit:
+            return text
+        while text and f.measure(text + "…") > limit:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def text(self, x, y, text="", var=None, font=UI_FONT, fill=None, anchor="w", width=None, fit=None):
+        role = "text" if fill is None else next((k for k in _ROLES if UI.get(k) == fill), None)
+        item = self.c.create_text(self.p(x), self.p(y), text=text, font=font, fill=fill or UI["text"],
+                                  anchor=anchor, width=self.p(width) if width else 0)
+        self.texts.append((item, role))
+        if var is not None:
+            def update(*_):
+                t = var.get()
+                try:
+                    self.c.itemconfig(item, text=self.fit(t, font, fit) if fit else t)
+                except Exception:  # the window was closed
+                    pass
+            var.trace_add("write", update)
+            update()
+        return item
+
+    def height(self, item):
+        box = self.c.bbox(item)
+        return (box[3] - box[1]) / self.S if box else 0
+
+    def right(self, item):
+        """Where a text ends, at 100%."""
+        return self.c.bbox(item)[2] / self.S
+
+    # ---- what goes on the background picture ----
+    def card(self, x, y, w, h, gradient=None):
+        self.shapes.append((self.group, 0, x, y, w, h, 14, "card_fill", "card_edge", "head" if gradient else None))
+
+    def field(self, x, y, w, h=34):
+        self.shapes.append((self.group, 1, x, y, w, h, 8, "field", "border", None))
+
+    def line(self, x, y, w):
+        self.shapes.append((self.group, 1, x, y, w, 1, 0, "divider", None, None))
+
+    def chip(self, x, y, text):
+        """A small key name in a box, like Ctrl+Alt+T; x is where it ends. Returns where it starts."""
+        f = ("Segoe UI Semibold", 9)
+        w = self.font(f).measure(text) / self.S + 16
+        self.shapes.append((self.group, 1, x - w, y - 11, w, 22, 6, "field", "border", None))
+        self.text(x - w / 2, y, text, font=f, fill=UI["muted"], anchor="center")
+        return x - w
+
+    def hitbox(self, x, y, w, h, tag):
+        """An invisible area that takes clicks (an empty canvas rectangle only takes them on its edge)."""
+        from PIL import Image
+
+        item = self.c.create_image(self.p(x), self.p(y), anchor="nw", tags=tag,
+                                   image=self.photo(Image.new("RGBA", (max(1, self.p(w)), max(1, self.p(h))))))
+        self.c.tag_lower(item)
+        return item
+
+    # ---- real widgets placed on the canvas ----
+    def place(self, widget, x, y, w, h):
+        self.c.create_window(self.p(x), self.p(y), window=widget, anchor="nw", width=self.p(w), height=self.p(h))
+
+    def combobox(self, parent, x, y, w, values, extra_list_width=0):
+        ttk = __import__("tkinter.ttk", fromlist=["ttk"])
+        self.field(x, y, w)
+        style = "Field.TCombobox"
+        if extra_list_width:  # the list that drops down is wider than the box, for long choices
+            style = f"Wide{extra_list_width}.Field.TCombobox"
+            ttk.Style().configure(style, postoffset=(0, 0, self.p(extra_list_width), 0))
+        cb = ttk.Combobox(parent, values=values, state="readonly", style=style, font=UI_FONT)
+        self.place(cb, x + 5, y + 4, w - 8, 26)
+        self.combos.append(cb)
+        return cb
+
+    def entry(self, parent, x, y, w, var):
+        ttk = __import__("tkinter.ttk", fromlist=["ttk"])
+        self.field(x, y, w)
+        e = ttk.Entry(parent, textvariable=var, style="Field.TEntry", font=UI_FONT)
+        self.place(e, x + 7, y + 4, w - 14, 26)
+        return e
+
+    # ---- pages ----
+    def begin_page(self, name):
+        self.group = name
+        self.pages.append(name)
+        items = self.c.find_all()
+        self._mark = items[-1] if items else 0
+
+    def end_page(self):
+        tag = f"page:{self.group}"
+        for item in self.c.find_all():
+            if item > self._mark:
+                self.c.addtag_withtag(tag, item)
+        self.group = None
+
+    def show_page(self, name):
+        if self.page == name:
+            return
+        for pg in self.pages:
+            self.c.itemconfigure(f"page:{pg}", state="normal" if pg == name else "hidden")
+        self.page = name
+        self._draw_back()
+        if self.on_page:
+            self.on_page(name)
+
+    # ---- drawing the background ----
+    def _render(self, page, pal):
+        """The background picture for one page, in the colours `pal` (PIL; can run off the main thread)."""
+        from PIL import Image
+
+        W, H = self.size
+        im = backdrop_image(W, H, pal)
+        shapes = sorted((s for s in self.shapes if s[0] in (None, page)), key=lambda s: s[1])  # cards, then fields
+        for _pg, _kind, x, y, w, h, r, fill, edge, grad in shapes:
+            box = rounded_image(self.p(x + w) - self.p(x), self.p(y + h) - self.p(y), self.p(r), pal[fill],
+                                pal[edge] if edge else None, max(1, self.p(1)), pal[grad] if grad else None)
+            im.alpha_composite(box, (self.p(x), self.p(y)))
+        return im.convert("RGB")
+
+    def _draw_back(self):
+        key = (UI["name"], self.page)
+        if key not in self._backs:
+            self._backs[key] = self.photo(self._render(self.page, UI))
+        self.c.itemconfig(self.bg, image=self._backs[key])
+
+    def _draw_later(self):
+        """Draws the other pages' backgrounds (in both colour schemes) while nothing else is happening,
+        so switching page or colours later is instant."""
+        import threading
+
+        todo = [(name, pg) for name in (UI["name"], *[n for n in THEMES if n != UI["name"]])
+                for pg in (self.pages or [None]) if (name, pg) not in self._backs]
+        done = []
+
+        def work():
+            for name, pg in todo:
+                pal = dict(THEMES[name], name=name)
+                try:
+                    done.append(((name, pg), self._render(pg, pal)))
+                except Exception as e:
+                    log("Couldn't draw a background:", e)
+
+        def collect():
+            try:
+                while done:
+                    key, im = done.pop(0)
+                    self._backs.setdefault(key, self.photo(im))
+                if worker.is_alive():
+                    self.c.after(150, collect)
+            except Exception:  # the window was closed
+                pass
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        self.c.after(150, collect)
+
+    def finish(self, w, h, page=None):
+        """Puts the background under everything and sizes the window. With pages, shows `page` (or the first)."""
+        self.size = (self.p(w), self.p(h))
+        self.bg = self.c.create_image(0, 0, anchor="nw")
+        self.c.tag_lower(self.bg)
+        self.c.config(width=self.size[0], height=self.size[1])
+        self.c.pack()
+        if self.pages:
+            self.show_page(page or self.pages[0])
+        else:
+            self._draw_back()
+        self._draw_later()
+
+    def retheme(self):
+        """Puts the current colours (UI) on everything, without making anything again."""
+        self.c.config(bg=UI["bg"])
+        for item, role in self.texts:
+            if role:
+                self.c.itemconfig(item, fill=UI[role])
+        for w in self.widgets:
+            w.retheme()
+        for cb in self.combos:  # the list that drops down was made with the old colours
+            try:
+                pop = cb.tk.call("ttk::combobox::PopdownWindow", cb)
+                cb.tk.call(f"{pop}.f.l", "configure", "-background", UI["card2"], "-foreground", UI["text"],
+                           "-selectbackground", UI["accent"], "-selectforeground", "#ffffff")
+            except Exception:
+                pass
+        self._draw_back()
+        for hook in self.hooks:
+            hook()
+
+
+def retheme_all(root):
+    """Puts new colours on every LiveSubs window that's open, straight away (UI must already hold them)."""
+    setup_theme(root)
+    for pn in list(PANELS):
+        try:
+            themed_window(pn.c.winfo_toplevel())
+            pn.retheme()
+        except Exception as e:
+            log("Couldn't recolour a window:", e)
+
+
+class Drawn:
+    """A control drawn on a Panel from small pictures, kept for each colour scheme."""
+
+    def __init__(self, panel):
+        self.pn = panel
+        self._pics = {}
+        panel.widgets.append(self)
+
+    def pic(self, key, make):
+        k = (UI["name"], key)
+        if k not in self._pics:
+            self._pics[k] = self.pn.photo(make())
+        return self._pics[k]
+
+    def retheme(self):
+        self._draw()
+
+
+class PillButton(Drawn):
+    """A rounded button drawn on a Panel. config(text=..., state=...) like a ttk button."""
+
+    def __init__(self, panel, x, y, w, h, text, command, accent=False, font=None):
+        super().__init__(panel)
+        self.command, self.accent = command, accent
+        self.state, self.hover = "normal", False
+        self.w, self.h = w, h
+        c = panel.c
+        self.tag = f"pill{id(self)}"
+        self.bg = c.create_image(panel.p(x), panel.p(y), anchor="nw", tags=self.tag)
+        self.label = c.create_text(panel.p(x + w / 2), panel.p(y + h / 2), text=text,
+                                   font=font or (("Segoe UI Semibold", 11) if accent else UI_FONT), tags=self.tag)
+        c.tag_bind(self.tag, "<Enter>", lambda e: self._hover(True))
+        c.tag_bind(self.tag, "<Leave>", lambda e: self._hover(False))
+        c.tag_bind(self.tag, "<ButtonRelease-1>", lambda e: self.state == "normal" and self.command())
+        self._draw()
+
+    def _hover(self, on):
+        self.hover = on
+        self.pn.c.config(cursor="hand2" if on and self.state == "normal" else "")
+        self._draw()
+
+    def _draw(self):
+        i = 2 if self.state == "disabled" else (1 if self.hover else 0)
+        fills = ((UI["accent"], UI["accent_hi"], UI["accent_dis"]) if self.accent
+                 else (UI["card2"], UI["hover"], UI["btn_dis"]))
+        edge = None if self.accent else UI["border"]
+        p = self.pn.p
+        self.pn.c.itemconfig(self.bg, image=self.pic(i, lambda: rounded_image(p(self.w), p(self.h), p(9), fills[i],
+                                                                               edge, max(1, p(1)))))
+        fg = "#ffffff" if self.accent else UI["text"]
+        self.pn.c.itemconfig(self.label, fill=UI["faint"] if self.state == "disabled" else fg)
+
+    def config(self, text=None, state=None, **_):
+        if text is not None:
+            self.pn.c.itemconfig(self.label, text=text)
+        if state is not None:
+            self.state = "disabled" if state == "disabled" else "normal"
+        self._draw()
+
+    configure = config
+
+
+class Toggle(Drawn):
+    """A setting row: its name (and a short note under it) on the left, an on/off switch on the right.
+    Follows its BooleanVar. h: the row's height (taller if the note needs two lines)."""
+
+    def __init__(self, panel, x, y, w, var, command, text, hint=None, h=52):
+        super().__init__(panel)
+        self.var, self.command, self.state = var, command, "normal"
+        c, p = panel.c, panel.p
+        sw, sh = 40, 22
+        self.tag = f"tog{id(self)}"
+        room = w - sw - 18
+        self.label = panel.text(x, y, text, anchor="nw", width=room)
+        c.itemconfig(self.label, tags=self.tag)
+        block = panel.height(self.label)
+        self.hint = None
+        if hint:
+            self.hint = panel.text(x, y, hint, font=UI_SMALL, fill=UI["faint"], anchor="nw", width=room)
+            block += 2 + panel.height(self.hint)
+        h = max(h, block + 20)
+        top = y + (h - block) / 2
+        c.coords(self.label, p(x), p(top))
+        if self.hint:
+            c.coords(self.hint, p(x), p(top + panel.height(self.label) + 2))
+        self.bottom = y + h
+        self.x0, self.y0, self.sw, self.sh = x + w - sw, y + (h - sh) / 2, sw, sh
+        self.track = c.create_image(p(self.x0), p(self.y0), anchor="nw", tags=self.tag)
+        self.knob = c.create_image(0, 0, anchor="nw", tags=self.tag)
+        self.hit = panel.hitbox(x, y, w, h, self.tag)  # the whole row can be clicked
+        c.tag_bind(self.tag, "<ButtonRelease-1>", self._click)
+        c.tag_bind(self.tag, "<Enter>", lambda e: c.config(cursor="hand2" if self.state == "normal" else ""))
+        c.tag_bind(self.tag, "<Leave>", lambda e: c.config(cursor=""))
+        var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _click(self, _e):
+        if self.state == "normal":
+            self.var.set(not self.var.get())
+            if self.command:
+                self.command()
+
+    def _draw(self):
+        on, p = bool(self.var.get()), self.pn.p
+        key = "dis" if self.state == "disabled" else ("on" if on else "off")
+        sw, sh = self.sw, self.sh
+        color = {"on": UI["accent"], "off": UI["off"], "dis": UI["dis"]}[key]
+        knob = "#ffffff" if on else UI["off_knob"]
+        try:
+            self.pn.c.itemconfig(self.track, image=self.pic(key, lambda: rounded_image(p(sw), p(sh), p(sh / 2), color)))
+            self.pn.c.coords(self.knob, p(self.x0 + (sw - sh + 3 if on else 3)), p(self.y0 + 3))
+            self.pn.c.itemconfig(self.knob, image=self.pic(f"knob{on}", lambda: rounded_image(p(sh - 6), p(sh - 6),
+                                                                                              p((sh - 6) / 2), knob)))
+            self.pn.c.itemconfig(self.label, fill=UI["faint"] if self.state == "disabled" else UI["text"])
+        except Exception:  # the window was closed
+            pass
+
+    def config(self, text=None, state=None, **_):
+        if text is not None:
+            self.pn.c.itemconfig(self.label, text=text)
+        if state is not None:
+            self.state = "disabled" if state == "disabled" else "normal"
+        self._draw()
+
+    configure = config
+
+
+class Slider(Drawn):
+    """A slider drawn on a Panel, with its value at the right. Follows its DoubleVar."""
+
+    def __init__(self, panel, x, y, w, var, lo, hi, command, show=lambda v: f"{v:.0f}"):
+        super().__init__(panel)
+        self.var, self.lo, self.hi, self.command, self.show = var, lo, hi, command, show
+        c, p = panel.c, panel.p
+        self.x0, self.x1, self.y = x + 8, x + w - 52, y + 17
+        self.tag = f"sl{id(self)}"
+        self.rail = c.create_image(p(self.x0), p(self.y - 2), anchor="nw", tags=self.tag)
+        self.fill = c.create_image(p(self.x0), p(self.y - 2), anchor="nw", tags=self.tag)
+        self.knob = c.create_image(0, 0, anchor="center", tags=self.tag)
+        self.value = panel.text(x + w, self.y, "", fill=UI["muted"], anchor="e")
+        # a taller invisible strip, so the slider is easy to grab
+        self.hit = panel.hitbox(self.x0 - 8, self.y - 12, self.x1 - self.x0 + 16, 24, self.tag)
+        c.tag_bind(self.tag, "<Button-1>", self._drag)
+        c.tag_bind(self.tag, "<B1-Motion>", self._drag)
+        c.tag_bind(self.tag, "<Enter>", lambda e: c.config(cursor="hand2"))
+        c.tag_bind(self.tag, "<Leave>", lambda e: c.config(cursor=""))
+        var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _drag(self, e):
+        f = (self.pn.c.canvasx(e.x) / self.pn.S - self.x0) / (self.x1 - self.x0)
+        v = self.lo + max(0.0, min(1.0, f)) * (self.hi - self.lo)
+        self.var.set(v)
+        self.command(v)
+
+    def _draw(self):
+        p = self.pn.p
+        try:
+            v = float(self.var.get())
+        except Exception:
+            return
+        f = max(0.0, min(1.0, (v - self.lo) / ((self.hi - self.lo) or 1)))
+        kx = self.x0 + f * (self.x1 - self.x0)
+        width, tw = max(2, p(kx - self.x0)), p(self.x1 - self.x0)
+        c = self.pn.c
+        c.itemconfig(self.rail, image=self.pic("rail", lambda: rounded_image(tw, max(2, p(4)), p(2), UI["off"])))
+        c.itemconfig(self.fill, image=self.pic(width, lambda: rounded_image(width, max(2, p(4)), p(2), UI["accent"])))
+        c.itemconfig(self.knob, image=self.pic("knob", lambda: rounded_image(p(16), p(16), p(8), "#ffffff",
+                                                                             UI["accent"], max(1, p(2)))))
+        c.coords(self.knob, p(kx), p(self.y))
+        c.itemconfig(self.value, text=self.show(v))
+
+
+class Segmented(Drawn):
+    """A row of choices drawn on a Panel, one picked (like Auto / Dark / Light)."""
+
+    def __init__(self, panel, x, y, options, value, command, seg_w=62, h=34):
+        super().__init__(panel)
+        self.options, self.command = list(options), command
+        c, p = panel.c, panel.p
+        self.w, self.h = seg_w * len(self.options) + 6, h
+        self.base = c.create_image(p(x), p(y), anchor="nw")
+        self.pick = c.create_image(0, 0, anchor="nw")
+        self.items, self.x, self.y, self.seg_w = [], x + 3, y + 3, seg_w
+        for i, name in enumerate(self.options):
+            tag = f"seg{id(self)}_{i}"
+            panel.hitbox(self.x + i * seg_w, y, seg_w, h, tag)
+            label = c.create_text(p(self.x + i * seg_w + seg_w / 2), p(y + h / 2), text=name, font=UI_BOLD, tags=tag)
+            self.items.append(label)
+            c.tag_bind(tag, "<ButtonRelease-1>", lambda e, n=name: self.set(n, True))
+            c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
+            c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
+        self.value = None
+        self.set(value)
+
+    def _draw(self):
+        p, c = self.pn.p, self.pn.c
+        i = self.options.index(self.value)
+        c.itemconfig(self.base, image=self.pic("base", lambda: rounded_image(p(self.w), p(self.h), p(10), UI["field"],
+                                                                             UI["border"], max(1, p(1)))))
+        c.itemconfig(self.pick, image=self.pic("pick", lambda: rounded_image(p(self.seg_w), p(self.h - 6), p(8),
+                                                                             UI["accent"])))
+        c.coords(self.pick, p(self.x + i * self.seg_w), p(self.y))
+        for j, item in enumerate(self.items):
+            c.itemconfig(item, fill="#ffffff" if j == i else UI["muted"])
+        c.tag_raise(self.pick, self.base)
+        for item in self.items:
+            c.tag_raise(item, self.pick)
+
+    def set(self, value, user=False):
+        self.value = value if value in self.options else self.options[0]
+        self._draw()
+        if user and self.command:
+            self.command(self.value)
+
+
+class NavItem(Drawn):
+    """A page in the side bar: an icon and a name; the picked one is highlighted."""
+
+    def __init__(self, panel, x, y, w, h, icon, text, command):
+        super().__init__(panel)
+        c, p = panel.c, panel.p
+        self.w, self.h, self.picked, self.hover = w, h, False, False
+        self.tag = f"nav{id(self)}"
+        panel.hitbox(x, y, w, h, self.tag)
+        self.bg = c.create_image(p(x), p(y), anchor="nw", tags=self.tag)
+        self.bar = c.create_image(p(x), p(y + h / 2), anchor="w", tags=self.tag)
+        self.icon = c.create_text(p(x + 18), p(y + h / 2), text=icon, font=(_icon_font(), 12), anchor="w",
+                                  tags=self.tag)
+        self.label = c.create_text(p(x + 46), p(y + h / 2), text=text, font=UI_FONT, anchor="w", tags=self.tag)
+        c.tag_bind(self.tag, "<Enter>", lambda e: self._hover(True))
+        c.tag_bind(self.tag, "<Leave>", lambda e: self._hover(False))
+        c.tag_bind(self.tag, "<ButtonRelease-1>", lambda e: command())
+        self._draw()
+
+    def _hover(self, on):
+        self.hover = on
+        self.pn.c.config(cursor="hand2" if on and not self.picked else "")
+        self._draw()
+
+    def set(self, picked):
+        self.picked = picked
+        self._draw()
+
+    def _draw(self):
+        c, p = self.pn.c, self.pn.p
+        look = "pick" if self.picked else ("hover" if self.hover else None)
+        if look:
+            color = UI["nav_pick"] if self.picked else UI["nav_hover"]
+            c.itemconfig(self.bg, state="normal",
+                         image=self.pic(look, lambda: rounded_image(p(self.w), p(self.h), p(9), color)))
+        else:
+            c.itemconfig(self.bg, state="hidden")
+        c.itemconfig(self.bar, state="normal" if self.picked else "hidden",
+                     image=self.pic("bar", lambda: rounded_image(p(3), p(18), p(1.5), UI["accent"])))
+        c.itemconfig(self.icon, fill=UI["accent_text"] if self.picked else UI["muted"])
+        c.itemconfig(self.label, fill=UI["text"] if self.picked else UI["muted"],
+                     font=UI_BOLD if self.picked else UI_FONT)
+
+
+class Dot:
+    """A status dot on a Panel; config(fg=colour) like the label it replaces."""
+
+    def __init__(self, panel, x, y, color="#d9a400"):
+        p = panel.p
+        self.pn = panel
+        self.item = panel.c.create_oval(p(x - 3.5), p(y - 3.5), p(x + 3.5), p(y + 3.5), fill=color, outline="")
+
+    def config(self, fg=None, **_):
+        if fg:
+            self.pn.c.itemconfig(self.item, fill=fg)
+
+    configure = config
+
+
+class Dots:
+    """The same status shown by more than one dot."""
+
+    def __init__(self, *dots):
+        self.dots = dots
+        self.item = dots[0].item
+
+    def config(self, **kw):
+        for d in self.dots:
+            d.config(**kw)
+
+    configure = config
+
+
+# --------------------------------------------------------------------------
 # Control panel
 # --------------------------------------------------------------------------
 class App:
@@ -4940,6 +6492,12 @@ class App:
         self.shot_job = None  # screenshot being read/translated right now
         self.build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        if update_blocked():
+            self.update_checked(update_blocked())
+        elif update_ready():
+            self.update_checked("ready")
+        elif self.cfg.get("auto_update", True):
+            self.root.after(3000, self.check_updates_now)  # once the window is up
         self.load_asr()
         self.load_translator()
         start_hotkey(lambda kind: self.q.put(("screenshot", kind)))
@@ -4960,8 +6518,11 @@ class App:
             threading.Thread(target=warm, daemon=True).start()
 
     # ---- UI ----
+    PAGES = [("home", "", "Home"), ("captions", "", "Captions"), ("sound", "", "Sound"),
+             ("ai", "", "AI"), ("settings", "", "Settings")]
+
     def build_ui(self):
-        tk, ttk, c, r = self.tk, self.ttk, self.cfg, self.root
+        tk, c, r = self.tk, self.cfg, self.root
         r.title("LiveSubs")
         r.resizable(False, False)
         if os.path.exists(ICON_PATH):
@@ -4969,172 +6530,247 @@ class App:
                 r.iconbitmap(default=ICON_PATH)
             except Exception:
                 pass
-        bg = ttk.Style().lookup("TFrame", "background") or "SystemButtonFace"
+        use_theme(c.get("theme", "system"))
+        setup_theme(r)
+        pn = self.panel = Panel(r)
+        cv = pn.c
+        # a side bar with the pages, and the page on the right: one column of cards, each a list of rows
+        W, H, M, GAP = 980, 664, 16, 16
+        SB = 212
+        X = M + SB + GAP          # where the page starts
+        CW = W - X - M            # how wide it is
+        PAD = 20
+        INNER = CW - 2 * PAD
+        ROW, CTRL = 50, 280       # row height; width of the control on the right of a row
 
-        f = ttk.Frame(r, padding=16)
-        f.grid(sticky="nsew")
-        f.columnconfigure(1, weight=1)
+        # ---- side bar ----
+        pn.card(M, M, SB, H - 2 * M)
+        x = M + 20
+        if os.path.exists(ICON_PATH):
+            try:
+                from PIL import Image
 
-        # Status lines
-        def status_line(row_i):
-            fr = ttk.Frame(f)
-            fr.grid(row=row_i, column=0, columnspan=2, sticky="ew")
-            dot = tk.Label(fr, text="●", fg="#d9a400", bg=bg, font=("Segoe UI", 12))
-            dot.pack(side="left")
-            var = tk.StringVar(value="Starting...")
-            ttk.Label(fr, textvariable=var).pack(side="left", padx=4)
-            return fr, dot, var
+                icon = Image.open(ICON_PATH).convert("RGBA").resize((pn.p(22), pn.p(22)), Image.LANCZOS)
+                cv.create_image(pn.p(x), pn.p(M + 34), image=pn.photo(icon), anchor="w")
+                x += 32
+            except Exception:
+                pass
+        pn.text(x, M + 34, "LiveSubs", font=("Segoe UI Semibold", 14))
+        self.nav = {}
+        y = M + 72
+        for key, icon, name in self.PAGES:
+            self.nav[key] = NavItem(pn, M + 10, y, SB - 20, 40, icon, name, lambda k=key: pn.show_page(k))
+            y += 44
+        # at the bottom: how things are going, and the main button
+        bottom = H - M - 16
+        self.start_btn = PillButton(pn, M + 14, bottom - 46, SB - 28, 46, "Start subtitles", self.toggle_listen,
+                                    accent=True)
+        side_dot = Dot(pn, M + 20, bottom - 66)
+        self.status_var = tk.StringVar(value="Starting...")
+        pn.text(M + 30, bottom - 66, var=self.status_var, font=UI_SMALL, fill=UI["muted"], fit=SB - 48)
 
-        top, self.dot, self.status_var = status_line(0)
+        def picked(name):
+            for k, item in self.nav.items():
+                item.set(k == name)
+        pn.on_page = picked
+
+        # ---- the pages ----
+        class Page:
+            """A page: a title, then groups of rows in cards."""
+
+            def __init__(page, key, title=None, about=None):
+                pn.begin_page(key)
+                page.y = M
+                if title:
+                    pn.text(X + 4, M + 24, title, font=("Segoe UI Semibold", 20))
+                    pn.text(X + 4, M + 54, about, fill=UI["muted"])
+                    page.y = M + 76
+                page.top = None
+
+            def group(page, title):
+                page.close()
+                pn.text(X + 4, page.y + 14, title, font=UI_BOLD, fill=UI["muted"])
+                page.top = page.y + 28
+                page.y = page.top + 6
+                page.rows = 0
+
+            def close(page):
+                if page.top is not None:
+                    page.y += 6
+                    pn.card(X, page.top, CW, page.y - page.top)
+                    page.y += 8
+                    page.top = None
+
+            def end(page):
+                page.close()
+                pn.end_page()
+
+            def _next(page):
+                if page.rows:
+                    pn.line(X + PAD, page.y, INNER)
+                page.rows += 1
+
+            def label(page, text, note=None, note_var=None, ctrl=CTRL, h=ROW):
+                """A row's name (and a note under it); returns (where its control goes, row top, row height)."""
+                page._next()
+                room = INNER - ctrl - 16
+                if note or note_var is not None:
+                    pn.text(X + PAD, page.y + h / 2 - 9, text, fit=room)
+                    pn.text(X + PAD, page.y + h / 2 + 10, note or "", var=note_var, font=UI_SMALL,
+                            fill=UI["faint"], fit=room)
+                else:
+                    pn.text(X + PAD, page.y + h / 2, text, fit=room)
+                y = page.y
+                page.y += h
+                return X + PAD + INNER - ctrl, y, h
+
+            def select(page, text, values, note=None, w=CTRL, extra=0):
+                x0, y, h = page.label(text, note, ctrl=w)
+                return pn.combobox(cv, x0, y + (h - 34) / 2, w, values, extra)
+
+            def button(page, text, note, label, command, w=120, note_var=None, keys=None):
+                x0, y, h = page.label(text, note, note_var=note_var, ctrl=w + (130 if keys else 0))
+                if keys:
+                    pn.chip(x0 + 118, y + h / 2, keys)
+                return PillButton(pn, X + PAD + INNER - w, y + (h - 34) / 2, w, 34, label, command)
+
+            def toggle(page, var, command, text, note=None):
+                page._next()
+                t = Toggle(pn, X + PAD, page.y, INNER, var, command, text, note, h=ROW)
+                page.y = t.bottom
+                return t
+
+            def slider(page, text, var, lo, hi, command, show):
+                x0, y, h = page.label(text)
+                Slider(pn, x0 - 8, y + h / 2 - 17, CTRL + 8, var, lo, hi, command, show)
+
+        # Home: how things are going, this call's settings, and the tools
+        pg = Page("home")
+        HERO = 128
+        pn.card(X, M, CW, HERO, gradient=True)
+        hx = X + 24
+        main_dot = Dot(pn, hx + 4, M + 28)
+        chip = pn.text(hx + 14, M + 28, "Speech", fill=UI["muted"], font=UI_SMALL)
+        self.dot = Dots(main_dot, side_dot)
+        self.tr_dot = Dot(pn, pn.right(chip) + 16, M + 28)
+        chip = pn.text(pn.right(chip) + 26, M + 28, "Translator", fill=UI["muted"], font=UI_SMALL)
         self.hear_var = tk.StringVar()
-        ttk.Label(top, textvariable=self.hear_var, foreground="#777").pack(side="right")
-        _, self.tr_dot, self.tr_var = status_line(1)
-        ttk.Frame(f, height=10).grid(row=2, column=0)
+        pn.text(pn.right(chip) + 18, M + 28, var=self.hear_var, fill=UI["faint"], font=UI_SMALL, fit=300)
+        pn.text(hx, M + 66, var=self.status_var, font=("Segoe UI", 21, "bold"), fit=CW - 48)
+        self.tr_var = tk.StringVar(value="Starting...")
+        pn.text(hx, M + 100, var=self.tr_var, fill=UI["muted"], fit=CW - 48)
+        pg.y = M + HERO + 8
 
-        def row(i, label):
-            ttk.Label(f, text=label).grid(row=i, column=0, sticky="w", padx=(0, 12), pady=4)
-
-        # Speech model
-        row(3, "Speech model")
-        mf = ttk.Frame(f)
-        mf.grid(row=3, column=1, sticky="ew")
-        mf.columnconfigure(0, weight=1)
-        self.engine_cb = ttk.Combobox(mf, values=list(ENGINES), state="readonly", width=40)
-        self.engine_cb.set({v: k for k, v in ENGINES.items()}[c["engine"]])
-        self.engine_cb.grid(row=0, column=0, sticky="ew")
-        self.dev_cb = ttk.Combobox(mf, values=list(DEVICES), state="readonly", width=6)
-        self.dev_cb.set({v: k for k, v in DEVICES.items()}.get(c["device"], "Auto"))
-        self.dev_cb.grid(row=0, column=1, padx=(6, 0))
-        for cb in (self.engine_cb, self.dev_cb):
-            cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
-
-        # Translator
-        row(4, "Translator")
-        choices = translator_choices(c)
-        self.tr_cb = ttk.Combobox(f, values=list(choices), state="readonly")
-        self.tr_cb.set({v: k for k, v in choices.items()}.get(c["translator"], next(iter(choices))))
-        self.tr_cb.grid(row=4, column=1, sticky="ew")
-        self.tr_cb.bind("<<ComboboxSelected>>", lambda e: self.translator_changed())
-
-        # Which language the captions are in
-        row(5, "Captions in")
-        cf = ttk.Frame(f)
-        cf.grid(row=5, column=1, sticky="ew")
-        cf.columnconfigure(0, weight=1)
-        self.target_cb = ttk.Combobox(cf, values=[n for n, _ in TARGETS], state="readonly")
+        pg.group("This call")
+        self.lang_cb = pg.select("Spoken language", [spoken_label(code) for _, code in LANGUAGES])
+        self.lang_cb.set(spoken_label(c["language"] if c["language"] in dict(LANGUAGES).values() else ""))
+        self.lang_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
+        self.target_cb = pg.select("Captions in", [n for n, _ in TARGETS])
         self.target_cb.set(next((n for n, code in TARGETS if code == c["target"]), "English"))
-        self.target_cb.grid(row=0, column=0, sticky="ew")
         self.target_cb.bind("<<ComboboxSelected>>", lambda e: self.target_changed())
         self.both_var = tk.BooleanVar(value=c["both_ways"])
-        self.both_cb = ttk.Checkbutton(cf, variable=self.both_var, command=self.target_changed)
-        self.both_cb.grid(row=0, column=1, padx=(8, 0))
-
-        # Help for the recognizer and translator
-        row(6, "Topic")
+        self.both_cb = pg.toggle(self.both_var, self.target_changed, "Both ways")
         self.topic_var = tk.StringVar(value=c["topic"])
-        te = ttk.Entry(f, textvariable=self.topic_var)
-        te.grid(row=6, column=1, sticky="ew")
-        row(7, "Custom words")
-        self.words_var = tk.StringVar(value=c["words"])
-        we = ttk.Entry(f, textvariable=self.words_var)
-        we.grid(row=7, column=1, sticky="ew")
-        for ent in (te, we):
-            ent.bind("<FocusOut>", lambda e: self.hints_changed())
-            ent.bind("<Return>", lambda e: self.hints_changed())
+        x0, y, h = pg.label("Topic", "What the call is about")
+        te = pn.entry(cv, x0, y + (h - 34) / 2, CTRL, self.topic_var)
+        te.bind("<FocusOut>", lambda e: self.hints_changed())
+        te.bind("<Return>", lambda e: self.hints_changed())
+        self.words_var = tk.StringVar()
+        pg.button("Custom words", None, "Edit list...", self.edit_words, note_var=self.words_var)
+        self._sync_words_label()
 
-        # Language
-        row(8, "Spoken language")
-        self.lang_cb = ttk.Combobox(f, values=[spoken_label(code) for _, code in LANGUAGES], state="readonly")
-        self.lang_cb.set(spoken_label(c["language"] if c["language"] in dict(LANGUAGES).values() else ""))
-        self.lang_cb.grid(row=8, column=1, sticky="ew")
-        self.lang_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
+        pg.group("Tools")
+        pg.button("Translate part of the screen", "Pick a box and read it in your language", "Translate",
+                  self.start_snip, keys=HOTKEY_LABEL)
+        pg.button("History and chat log", "Everything said, with the translations", "Open", self.open_history)
+        pg.end()
 
-        # Show mode
-        row(9, "Show")
-        self.show_cb = ttk.Combobox(f, values=list(SHOW_MODES), state="readonly")
-        self.show_cb.set({v: k for k, v in SHOW_MODES.items()}.get(c["show"], "Original + translation"))
-        self.show_cb.grid(row=9, column=1, sticky="ew")
+        # Captions
+        pg = Page("captions", "Captions", "How the captions look and behave on screen.")
+        pg.group("Look")
+        self.show_cb = pg.select("Show", list(SHOW_MODES))
+        self.show_cb.set({v: k2 for k2, v in SHOW_MODES.items()}.get(c["show"], "Original + translation"))
         self.show_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
 
-        # Which apps to listen to
-        row(10, "Listen to")
-        lf = ttk.Frame(f)
-        lf.grid(row=10, column=1, sticky="ew")
-        lf.columnconfigure(0, weight=1)
-        self.appmode_cb = ttk.Combobox(lf, values=list(APP_MODES), state="readonly")
-        self.appmode_cb.set({v: k for k, v in APP_MODES.items()}.get(c["app_mode"], "All apps"))
-        self.appmode_cb.grid(row=0, column=0, sticky="ew")
-        self.appmode_cb.bind("<<ComboboxSelected>>", lambda e: self.app_mode_changed())
-        self.apps_btn = ttk.Button(lf, text="Apps...", command=self.pick_apps)
-        self.apps_btn.grid(row=0, column=1, padx=(6, 0))
-        self.apps_var = tk.StringVar()
-        ttk.Label(f, textvariable=self.apps_var, foreground="#777").grid(row=11, column=1, sticky="w")
-
-        # Output device (for "All apps")
-        row(12, "Output device")
-        af = ttk.Frame(f)
-        af.grid(row=12, column=1, sticky="ew")
-        af.columnconfigure(0, weight=1)
-        self.audio_cb = ttk.Combobox(af, state="readonly")
-        self.audio_cb.grid(row=0, column=0, sticky="ew")
-        self.audio_cb.bind("<<ComboboxSelected>>", lambda e: self.audio_changed())
-        ttk.Button(af, text="↻", width=3, command=self.refresh_audio).grid(row=0, column=1, padx=(6, 0))
-        self.refresh_audio()
-
-        ttk.Separator(f).grid(row=13, column=0, columnspan=2, sticky="ew", pady=10)
-
-        def slider(i, label, key, lo, hi, cast):
-            row(i, label)
+        def slider(text, key, lo, hi, cast, show):
             var = tk.DoubleVar(value=c[key])
-            ttk.Scale(f, from_=lo, to=hi, variable=var,
-                      command=lambda v: self.look_changed(key, cast(float(v)))).grid(row=i, column=1, sticky="ew")
+            pg.slider(text, var, lo, hi, lambda v: self.look_changed(key, cast(v)), show)
             return var
 
-        self.font_var = slider(14, "Text size", "font", 10, 48, int)
-        slider(15, "Background", "opacity", 0.0, 1.0, float)  # 0 = no box, just the text
-        slider(16, "Max width", "width", 0.25, 1.0, float)
-        slider(17, "Lines on screen", "history", 1, 4, lambda v: int(round(v)))
-
+        self.font_var = slider("Text size", "font", 10, 48, int, lambda v: f"{int(v)}")
+        slider("Background", "opacity", 0.0, 1.0, float, lambda v: f"{round(v * 100)}%")  # 0 = no box
+        slider("Max width", "width", 0.25, 1.0, float, lambda v: f"{round(v * 100)}%")
+        slider("Lines on screen", "history", 1, 4, lambda v: int(round(v)), lambda v: f"{int(round(v))}")
+        pg.group("Behaviour")
         self.spk_var = tk.BooleanVar(value=c["speakers"])
-        ttk.Checkbutton(f, text="Label different speakers", variable=self.spk_var,
-                        command=lambda: self.look_changed("speakers", self.spk_var.get())
-                        ).grid(row=18, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        pg.toggle(self.spk_var, lambda: self.look_changed("speakers", self.spk_var.get()), "Label different speakers")
         self.hide_en_var = tk.BooleanVar(value=c["hide_english"])
-        ttk.Checkbutton(f, text="Hide lines that don't need translating", variable=self.hide_en_var,
-                        command=lambda: self.look_changed("hide_english", self.hide_en_var.get())
-                        ).grid(row=19, column=0, columnspan=2, sticky="w")
-
+        pg.toggle(self.hide_en_var, lambda: self.look_changed("hide_english", self.hide_en_var.get()),
+                  "Hide lines that don't need translating")
         self.click_var = tk.BooleanVar(value=c["click_through"])
-        ttk.Checkbutton(f, text=f"Lock captions in place   ({HOTKEY_LOCK_LABEL})", variable=self.click_var,
-                        command=lambda: self.set_locked(self.click_var.get())
-                        ).grid(row=20, column=0, columnspan=2, sticky="w")
+        pg.toggle(self.click_var, lambda: self.set_locked(self.click_var.get()), "Lock captions in place",
+                  f"Clicks go through to what's behind  ·  {HOTKEY_LOCK_LABEL}")
         self.overlay.on_lock = self.set_locked
+        x0, y, h = pg.label("Caption box", f"Drag it to move it  ·  {HOTKEY_HIDE_LABEL} hides it", ctrl=228)
+        self.vis_btn = PillButton(pn, x0, y + (h - 34) / 2, 110, 34, "Hide box", self.toggle_visible)
+        PillButton(pn, x0 + 118, y + (h - 34) / 2, 110, 34, "Reset place", self.overlay.reset_position)
+        pg.end()
+
+        # Sound
+        pg = Page("sound", "Sound", "Which sound LiveSubs listens to.")
+        pg.group("Listening")
+        self.appmode_cb = pg.select("Listen to", list(APP_MODES))
+        self.appmode_cb.set({v: k2 for k2, v in APP_MODES.items()}.get(c["app_mode"], "All apps"))
+        self.appmode_cb.bind("<<ComboboxSelected>>", lambda e: self.app_mode_changed())
+        self.apps_var = tk.StringVar()
+        self.apps_btn = pg.button("Apps", None, "Choose...", self.pick_apps, note_var=self.apps_var)
+        x0, y, h = pg.label("Output device", "Where the call's sound comes out")
+        self.audio_cb = pn.combobox(cv, x0, y + (h - 34) / 2, CTRL - 42, [])
+        self.audio_cb.bind("<<ComboboxSelected>>", lambda e: self.audio_changed())
+        PillButton(pn, x0 + CTRL - 34, y + (h - 34) / 2, 34, 34, "↻", self.refresh_audio)
+        self.refresh_audio()
+        pg.end()
+
+        # AI
+        pg = Page("ai", "AI", "The models that hear and translate.")
+        pg.group("Models")
+        self.engine_cb = pg.select("Speech model", list(ENGINES), w=CTRL + 60, extra=150)
+        self.engine_cb.set({v: k2 for k2, v in ENGINES.items()}[c["engine"]])
+        self.engine_cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
+        self.dev_cb = pg.select("Runs on", list(DEVICES))
+        self.dev_cb.set({v: k2 for k2, v in DEVICES.items()}.get(c["device"], "Auto"))
+        self.dev_cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
+        choices = translator_choices(c)
+        self.tr_cb = pg.select("Translator", list(choices))
+        self.tr_cb.set({v: k2 for k2, v in choices.items()}.get(c["translator"], next(iter(choices))))
+        self.tr_cb.bind("<<ComboboxSelected>>", lambda e: self.translator_changed())
+        pg.group("Speed")
         self.game_var = tk.BooleanVar(value=c["game_mode"])
-        ttk.Checkbutton(f, text="Game mode (smoother games - captions appear when each line ends)",
-                        variable=self.game_var, command=self.game_mode_changed
-                        ).grid(row=21, column=0, columnspan=2, sticky="w")
+        pg.toggle(self.game_var, self.game_mode_changed, "Game mode",
+                  "Smoother games; each caption shows when its line ends")
+        pg.end()
+
+        # Settings
+        pg = Page("settings", "Settings", "Look, start-up and updates.")
+        pg.group("General")
+        x0, y, h = pg.label("Colours", "Auto follows Windows", ctrl=3 * 70 + 6)
+        theme = {v: k for k, v in THEME_CHOICES.items()}.get(c.get("theme"), "Auto")
+        self.theme_seg = Segmented(pn, x0, y + (h - 36) / 2, list(THEME_CHOICES), theme, self.theme_changed,
+                                   seg_w=70, h=36)
         self.auto_var = tk.BooleanVar(value=c["autostart"])
-        ttk.Checkbutton(f, text="Start subtitles when the app opens", variable=self.auto_var,
-                        command=self.simple_changed).grid(row=22, column=0, columnspan=2, sticky="w")
+        pg.toggle(self.auto_var, self.simple_changed, "Start subtitles when LiveSubs opens")
+        self.save_audio_var = tk.BooleanVar(value=c["save_audio"])
+        pg.toggle(self.save_audio_var, lambda: self.look_changed("save_audio", self.save_audio_var.get()),
+                  "Save each line's sound and text", "To teach the AI later. Only with everyone's OK.")
+        pg.group("Updates")
+        self.auto_update_var = tk.BooleanVar(value=c.get("auto_update", True))
+        pg.toggle(self.auto_update_var, self.auto_update_changed, "Update by itself when LiveSubs opens")
+        self.update_var = tk.StringVar(value=getattr(self, "_update_text", ""))
+        self.update_btn = pg.button("Version", None, "Check now", self.check_updates_now, w=150,
+                                    note_var=self.update_var)
+        pg.end()
 
-        bf = ttk.Frame(f)
-        bf.grid(row=23, column=0, columnspan=2, sticky="ew", pady=(14, 0))
-        bf.columnconfigure((0, 1, 2), weight=1)
-        self.start_btn = ttk.Button(bf, text="Start subtitles", command=self.toggle_listen)
-        self.start_btn.grid(row=0, column=0, sticky="ew")
-        self.vis_btn = ttk.Button(bf, text="Hide box", command=self.toggle_visible)
-        self.vis_btn.grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Button(bf, text="Reset position", command=self.overlay.reset_position).grid(row=0, column=2, sticky="ew")
-        ttk.Button(bf, text=f"Translate part of the screen   ({HOTKEY_LABEL})", command=self.start_snip
-                   ).grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        ttk.Button(bf, text="History & chat log", command=self.open_history
-                   ).grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        ttk.Label(bf, text=f"In game:  {HOTKEY_FULL_LABEL} translate screen  ·  {HOTKEY_LOCK_LABEL} lock captions"
-                           f"  ·  {HOTKEY_HIDE_LABEL} hide captions",
-                  foreground="#888").grid(row=3, column=0, columnspan=3, pady=(4, 0))
-
-        ttk.Label(f, text="Drag the box to move it · scroll on it to resize text · right-click for options",
-                  foreground="#888").grid(row=24, column=0, columnspan=2, pady=(10, 0))
+        pn.finish(W, H, "home")
         self._sync_device_box()
         self._sync_app_widgets()
         self._sync_target_widgets()
@@ -5177,68 +6813,75 @@ class App:
             self.stop_listening()
             self.start_listening()
 
-    def pick_apps(self):
-        tk, ttk = self.tk, self.ttk
+    def pick_apps(self, ticked=None, where=None):
+        """ticked: {app: on/off} kept when the list is made again (Refresh, Add)."""
+        tk = self.tk
         d = tk.Toplevel(self.root)
         d.title("Choose apps")
         d.transient(self.root)
         d.resizable(False, False)
+        if where:
+            d.geometry(where)
+        themed_window(d)  # after transient(), which makes the window over again
         d.grab_set()
-        f = ttk.Frame(d, padding=14)
-        f.pack(fill="both")
+        pn = Panel(d)
+        W, M, PAD = 440, 16, 22
+        inner = W - 2 * M - 2 * PAD
         verb = "ignore" if self.cfg["app_mode"] == "exclude" else "listen to"
-        ttk.Label(f, text=f"Tick the apps to {verb}:", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(f, text="Apps show up here once they've played sound.\nOpen the game / Spotify first, then Refresh.",
-                  foreground="#777").pack(anchor="w", pady=(2, 8))
-        box = ttk.Frame(f)
-        box.pack(fill="x")
+        pn.text(M + 4, M + 18, f"Apps to {verb}", font=("Segoe UI", 16, "bold"))
+        info = pn.text(M + 4, M + 40, "Apps show up here once they've played sound. Open the app first, then "
+                       "press Refresh.", fill=UI["muted"], anchor="nw", width=W - 2 * M - 8)
+        top = M + 40 + pn.height(info) + 16
+        chosen = {_app_key(a) for a in self.cfg["apps"]} if ticked is None else {k for k, v in ticked.items() if v}
+        names = {_app_key(n): n for n in list_audio_apps()}
+        for a in list(self.cfg["apps"]) + list(ticked or {}):
+            names.setdefault(_app_key(a), a)
         checks = {}
+        y = top + 12
+        if not names:
+            pn.text(M + PAD, y + 10, "No apps are playing sound right now.", fill=UI["faint"])
+            y += 34
+        for i, (key, name) in enumerate(sorted(names.items(), key=lambda kv: kv[1].lower())):
+            if i:
+                pn.line(M + PAD, y, inner)
+            checks[key] = tk.BooleanVar(value=key in chosen)
+            y = Toggle(pn, M + PAD, y, inner, checks[key], None, name, h=44).bottom
+        y += 14
+        add_var = tk.StringVar()
+        entry = pn.entry(pn.c, M + PAD, y, inner - 92, add_var)
+        pn.text(M + PAD + 2, y + 44, "e.g. spotify.exe, chrome.exe, discord.exe", font=UI_SMALL, fill=UI["faint"])
 
-        def fill():
-            for wdg in box.winfo_children():
-                wdg.destroy()
-            chosen = {_app_key(a) for a in self.cfg["apps"]} | {k for k, v in checks.items() if v.get()}
-            names = {_app_key(n): n for n in list_audio_apps()}
-            for a in self.cfg["apps"]:
-                names.setdefault(_app_key(a), a)
-            for k, v in list(checks.items()):
-                names.setdefault(k, k)
-            checks.clear()
-            if not names:
-                ttk.Label(box, text="(no apps playing sound right now)", foreground="#999").pack(anchor="w")
-            for key, name in sorted(names.items()):
-                var = tk.BooleanVar(value=key in chosen)
-                checks[key] = var
-                ttk.Checkbutton(box, text=name, variable=var).pack(anchor="w")
+        def again(extra=None):
+            keep = {k: v.get() for k, v in checks.items()}
+            if extra:
+                keep[_app_key(extra)] = True
+            where = f"+{d.winfo_x()}+{d.winfo_y()}"
+            d.grab_release()
+            d.destroy()
+            self.pick_apps(keep, where)
 
-        add = ttk.Frame(f)
-        add.pack(fill="x", pady=(10, 0))
-        entry = ttk.Entry(add, width=24)
-        entry.pack(side="left", fill="x", expand=True)
-        entry.insert(0, "")
-
-        def add_app():
-            name = entry.get().strip()
+        def add_app(_e=None):
+            name = add_var.get().strip()
             if name:
-                checks[_app_key(name)] = tk.BooleanVar(value=True)
-                entry.delete(0, "end")
-                fill()
+                again(name)
 
-        ttk.Button(add, text="Add by name", command=add_app).pack(side="left", padx=(6, 0))
-        ttk.Label(f, text="e.g. spotify.exe, chrome.exe, RobloxPlayerBeta.exe", foreground="#999").pack(anchor="w")
+        PillButton(pn, M + PAD + inner - 84, y, 84, 34, "Add", add_app)
+        entry.bind("<Return>", add_app)
+        pn.card(M, top, W - 2 * M, y + 34 + 32 - top)
 
         def save():
             self.cfg["apps"] = sorted(k for k, v in checks.items() if v.get())
             save_settings(self.cfg)
             self._sync_app_widgets()
+            d.grab_release()
             d.destroy()
             self.restart_listening()
 
-        btns = ttk.Frame(f)
-        btns.pack(fill="x", pady=(12, 0))
-        ttk.Button(btns, text="Refresh", command=fill).pack(side="left")
-        ttk.Button(btns, text="Save", command=save).pack(side="right")
-        fill()
+        y += 34 + 32 + 14
+        PillButton(pn, M, y, 110, 38, "Refresh", again)
+        PillButton(pn, W - M - 120, y, 120, 38, "Save", save, accent=True)
+        d.bind("<Escape>", lambda e: d.destroy())
+        pn.finish(W, y + 38 + M)
 
     # ---- screenshot translate ----
     def open_history(self):
@@ -5427,14 +7070,204 @@ class App:
         self.restart_listening()
 
     def hints_changed(self):
-        topic, words = self.topic_var.get().strip(), self.words_var.get().strip()
-        if topic == self.cfg["topic"] and words == self.cfg["words"]:
-            return
-        reload_asr = parse_words(words) != parse_words(self.cfg["words"]) and self.cfg["engine"] == "qwen3"
-        self.cfg["topic"], self.cfg["words"] = topic, words
+        topic = self.topic_var.get().strip()
+        if topic != self.cfg["topic"]:
+            self.cfg["topic"] = topic
+            save_settings(self.cfg)
+
+    def _sync_words_label(self):
+        words = parse_words(self.cfg)
+        if not words:
+            text = "(none yet)"
+        else:
+            text = ", ".join(words[:4]) + (f" and {len(words) - 4} more" if len(words) > 4 else "")
+            text = text if len(text) <= 44 else text[:43] + "…"
+        self.words_var.set(text)
+
+    def words_changed(self, items):
+        """items: the edited list, [[word, meaning], ...]. The translator uses it from the next line on."""
+        self.cfg["word_list"] = clean_word_list(items)
+        self.cfg["words"] = ""  # the old one-box list: the list above replaces it
         save_settings(self.cfg)
-        if reload_asr:
-            self.load_asr()  # Qwen3-ASR takes its word list when it loads
+        self._sync_words_label()
+
+    def edit_words(self):
+        tk, ttk = self.tk, self.ttk
+        if getattr(self, "_words_win", None) and self._words_win.winfo_exists():
+            self._words_win.deiconify()
+            self._words_win.lift()
+            return
+        d = self._words_win = tk.Toplevel(self.root)
+        d.title("Custom words")
+        d.transient(self.root)
+        d.resizable(False, False)
+        if os.path.exists(ICON_PATH):
+            try:
+                d.iconbitmap(ICON_PATH)
+            except Exception:
+                pass
+        themed_window(d)  # after transient(), which makes the window over again
+        pn = Panel(d)
+        cv = pn.c
+        W, M, PAD = 660, 16, 22
+        inner = W - 2 * M - 2 * PAD
+        pn.text(M + 4, M + 18, "Custom words", font=("Segoe UI", 16, "bold"))
+        info = pn.text(M + 4, M + 40, (
+            "Names and words that come up in your calls. The speech AI listens out for them, so they get written "
+            "down right. Say what a word means or who someone is, and the translator uses that too. "
+            f"Up to {MAX_WORDS} words."), fill=UI["muted"], anchor="nw", width=W - 2 * M - 8)
+        top = M + 40 + pn.height(info) + 16
+
+        # the list
+        y = top + 20
+        list_h = 250
+        pn.field(M + PAD, y, inner, list_h)
+        tree = ttk.Treeview(cv, columns=("word", "meaning"), show="headings", selectmode="browse",
+                            style="Field.Treeview")
+        tree.heading("word", text="Word or name", anchor="w")
+        tree.heading("meaning", text="What it means / who it is", anchor="w")
+        tree.column("word", width=pn.p(150), stretch=False)
+        tree.column("meaning", width=pn.p(inner - 190))
+        sb = ttk.Scrollbar(cv, orient="vertical", command=tree.yview, style="Thin.Vertical.TScrollbar")
+        tree.configure(yscrollcommand=sb.set)
+        pn.place(tree, M + PAD + 6, y + 6, inner - 28, list_h - 12)
+        pn.place(sb, M + PAD + inner - 18, y + 8, 10, list_h - 16)
+        y += list_h + 20
+        pn.card(M, top, W - 2 * M, y - top)
+
+        # the form
+        top2 = y + 14
+        pn.text(M + PAD, top2 + 28, "Add or change a word", font=UI_H2)
+        y = top2 + 54
+        LW = 116
+        pn.text(M + PAD, y + 17, "Word or name", fill=UI["muted"])
+        word_var = tk.StringVar()
+        word_e = pn.entry(cv, M + PAD + LW, y, inner - LW, word_var)
+        y += 44
+        pn.text(M + PAD, y + 17, "What it means", fill=UI["muted"])
+        pn.field(M + PAD + LW, y, inner - LW, 70)
+        mean_t = tk.Text(cv, height=3, wrap="word", bg=UI["field"], fg=UI["text"], insertbackground=UI["text"],
+                         relief="flat", highlightthickness=0, borderwidth=0, font=UI_FONT,
+                         selectbackground=UI["accent"])
+        pn.hooks.append(lambda: mean_t.configure(bg=UI["field"], fg=UI["text"], insertbackground=UI["text"],
+                                                 selectbackground=UI["accent"]))
+        pn.place(mean_t, M + PAD + LW + 8, y + 6, inner - LW - 16, 58)
+        y += 70 + 8
+        pn.text(M + PAD + LW + 2, y + 6, "e.g. who someone is (a guy or a woman), a nickname, a place, a work word",
+                font=UI_SMALL, fill=UI["faint"])
+        note_var = tk.StringVar()
+        pn.text(M + PAD + LW + 2, y + 26, var=note_var, fill="#ff7b72")
+        y += 44
+        bw = 96
+        new_btn_x = M + PAD
+        y_btn = y
+        pn.card(M, top2, W - 2 * M, y + 34 + 20 - top2)
+        y_done = y + 34 + 20 + 14
+
+        class _Note:  # note.config(text=...) as before
+            @staticmethod
+            def config(text=""):
+                note_var.set(text)
+
+        note = _Note()
+
+        items = [list(e) for e in custom_words(self.cfg)]
+
+        def fill(select=None):
+            tree.delete(*tree.get_children())
+            for i, (w, m) in enumerate(items):
+                tree.insert("", "end", iid=str(i), values=(w, m))
+            if select is not None and 0 <= select < len(items):
+                tree.selection_set(str(select))
+                tree.see(str(select))
+
+        def clear_form():
+            tree.selection_remove(tree.selection())
+            word_e.delete(0, "end")
+            mean_t.delete("1.0", "end")
+            note.config(text="")
+            word_e.focus_set()
+
+        def picked(_e=None):
+            sel = tree.selection()
+            if not sel:
+                return
+            w, m = items[int(sel[0])]
+            word_e.delete(0, "end")
+            word_e.insert(0, w)
+            mean_t.delete("1.0", "end")
+            mean_t.insert("1.0", m)
+            note.config(text="")
+
+        def save_word(_e=None):
+            w = " ".join(word_e.get().split())
+            m = " ".join(mean_t.get("1.0", "end").split())
+            if not w:
+                note.config(text="Type the word or name first.")
+                return "break"
+            if len(w) > WORD_LEN:
+                note.config(text=f"That's too long for one word (at most {WORD_LEN} letters).")
+                return "break"
+            if len(m) > MEANING_LEN:
+                note.config(text=f"Please keep the meaning shorter (at most {MEANING_LEN} letters).")
+                return "break"
+            sel = tree.selection()
+            same = next((i for i, (x, _) in enumerate(items) if x.lower() == w.lower()), None)
+            if sel:
+                i = int(sel[0])
+                if same is not None and same != i:
+                    note.config(text=f"\"{w}\" is already in the list.")
+                    return "break"
+                items[i] = [w, m]
+            elif same is not None:
+                i = same
+                items[i] = [w, m]  # typed again: its meaning is updated
+            else:
+                if len(items) >= MAX_WORDS:
+                    note.config(text=f"The list is full ({MAX_WORDS} words). Remove one first.")
+                    return "break"
+                items.append([w, m])
+                i = len(items) - 1
+            self.words_changed(items)
+            fill()
+            tree.see(str(i))
+            clear_form()
+            return "break"
+
+        def remove():
+            sel = tree.selection()
+            if not sel:
+                note.config(text="Click a word in the list first.")
+                return
+            i = int(sel[0])
+            del items[i]
+            self.words_changed(items)
+            fill()
+            clear_form()  # nothing picked: what's typed next is a new word, not a change to another one
+
+        heard_before = parse_words(self.cfg)
+
+        def close():
+            d.destroy()
+            # Qwen3-ASR takes its word list when it loads: reloaded once, after all the changes
+            if parse_words(self.cfg) != heard_before and self.cfg["engine"] == "qwen3":
+                self.load_asr()
+
+        PillButton(pn, new_btn_x, y_btn, bw, 34, "New", clear_form)
+        PillButton(pn, new_btn_x + bw + 8, y_btn, bw, 34, "Remove", remove)
+        PillButton(pn, M + PAD + inner - 130, y_btn, 130, 34, "Save word", save_word, accent=True,
+                   font=UI_BOLD)
+        PillButton(pn, W - M - 120, y_done, 120, 38, "Done", close, accent=True)
+        pn.finish(W, y_done + 38 + M)
+
+        tree.bind("<<TreeviewSelect>>", picked)
+        tree.bind("<Delete>", lambda e: remove())
+        word_e.bind("<Return>", lambda e: save_word())
+        mean_t.bind("<Return>", save_word)  # Enter saves the word; the meaning is one short note
+        d.bind("<Escape>", lambda e: close())
+        d.protocol("WM_DELETE_WINDOW", close)
+        fill()
+        word_e.focus_set()
 
     def engine_changed(self):
         self.cfg["engine"] = ENGINES[self.engine_cb.get()]
@@ -5447,6 +7280,69 @@ class App:
         self.cfg["translator"] = translator_choices(self.cfg)[self.tr_cb.get()]
         save_settings(self.cfg)
         self.load_translator()
+
+    # ---- look and updates ----
+    def theme_changed(self, label):
+        """New colours on every window straight away; nothing is made again."""
+        choice = THEME_CHOICES.get(label, "system")
+        if choice == self.cfg.get("theme"):
+            return
+        self.cfg["theme"] = choice
+        save_settings(self.cfg)
+        use_theme(choice)
+        self.theme_seg.set(label)
+        retheme_all(self.root)
+        hist = self.history_win
+        if hist and hist.win.winfo_exists():
+            themed_window(hist.win)
+            hist.text.configure(highlightbackground=UI["border"], highlightcolor=UI["border"],
+                                selectbackground=UI["accent"])
+
+    def auto_update_changed(self):
+        self.cfg["auto_update"] = bool(self.auto_update_var.get())
+        save_settings(self.cfg)
+        if self.cfg["auto_update"]:
+            self.check_updates_now()
+
+    def check_updates_now(self):
+        if self.update_btn.state == "disabled":
+            return
+        if update_ready():
+            return self.restart_to_update()
+        why = update_blocked()
+        if why:
+            self.update_checked(why)
+            return
+        self.update_var.set("Looking for a newer version...")
+        self.update_btn.config(state="disabled")
+
+        def work():
+            try:
+                result = check_for_update()
+            except Exception as e:
+                log("Updater: couldn't check:", e)
+                result = "offline"
+            self.q.put(("update", result))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_checked(self, result):
+        texts = {"up to date": "You're up to date.",
+                 "ready": "A new version is ready.",
+                 "offline": "Couldn't check right now.",
+                 "This folder is kept up to date with git": "Updated with git here."}
+        text = texts.get(result, result)
+        self._update_text = text
+        self.update_var.set(text)
+        if result == "ready":
+            self.update_btn.config(text="Restart to update", state="normal")
+            self.toast.show("A new version of LiveSubs is ready. It's used next time LiveSubs opens.")
+        else:
+            self.update_btn.config(text="Check now", state="disabled" if update_blocked() else "normal")
+
+    def restart_to_update(self):
+        self.restart_how = "update"
+        self.quit()
 
     # ---- loading ----
     def load_asr(self):
@@ -5466,7 +7362,7 @@ class App:
             try:
                 say = lambda s: self.q.put(("status", s))  # noqa: E731
                 asr = load_asr(engine, dev, status=say, game_mode=self.cfg.get("game_mode", True),
-                               words=parse_words(self.cfg.get("words")), asr_model=best_asr_model(self.cfg))
+                               words=parse_words(self.cfg), asr_model=best_asr_model(self.cfg))
                 if not self.gate:
                     try:
                         self.gate = SpeechGate(say)
@@ -5569,7 +7465,9 @@ class App:
             while True:
                 msg = self.q.get_nowait()
                 kind = msg[0]
-                if kind == "status":
+                if kind == "update":
+                    self.update_checked(msg[1])
+                elif kind == "status":
                     self.set_status(msg[1], "#d9a400")
                     self.overlay.status(msg[1])
                 elif kind == "loaded":
@@ -5613,7 +7511,7 @@ class App:
                     else:
                         self.overlay.refined(_lid, _orig, _lang, _needs, _spk)
                     if not _pending:  # log once the text is settled (after the second listen, if any)
-                        self.history.line(_lid, _orig, _lang, _needs, _spk)
+                        self.history.line(_lid, _orig, _lang, _needs, _spk, msg[7] if len(msg) > 7 else None)
                     self.hear_var.set(f"Hearing: {LANG_NAME.get(_lang, _lang)}")
                 elif kind == "retract":
                     self.overlay.retract(msg[1])
@@ -5673,6 +7571,12 @@ class App:
         ASR_HOST.stop()
         TEXT_READER.stop()
         self.root.destroy()
+        if getattr(self, "restart_how", ""):
+            try:
+                how = apply_update() if self.restart_how == "update" else self.restart_how
+                restart_livesubs(how or "restart")
+            except Exception:
+                log("Updater:", traceback.format_exc())
         os._exit(0)
 
     def run(self):
@@ -5705,7 +7609,7 @@ def prepare():
     say("AI models downloaded.")
 
     try:
-        asr = load_asr(cfg["engine"], cfg["device"], say, cfg.get("game_mode", True), parse_words(cfg.get("words")),
+        asr = load_asr(cfg["engine"], cfg["device"], say, cfg.get("game_mode", True), parse_words(cfg),
                        best_asr_model(cfg))
         say(f"Speech model ready: {asr.name} ({'GPU' if asr.device == 'cuda' else 'CPU'})")
         if asr.kind == "qwen3gpu":
@@ -5800,6 +7704,14 @@ def main():
     only_one = OnlyOne()
     if not only_one.first:
         return  # LiveSubs is already running, and has been asked to show its window
+    if _read_json(SETTINGS_PATH).get("auto_update", True):
+        try:  # an update downloaded last time: put it in place and open the new version instead
+            how = apply_update()
+            if how:
+                restart_livesubs(how)
+                return
+        except Exception:
+            log("Updater:", traceback.format_exc())
     App(only_one).run()
 
 

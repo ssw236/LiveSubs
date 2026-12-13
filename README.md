@@ -45,20 +45,29 @@ LiveSubs.exe is new and isn't signed, so Windows may show a "Windows protected y
 
 ## Update
 
-Double-click **Update LiveSubs.bat** in your LiveSubs folder, then close LiveSubs and open it again. It
-downloads the newest version and replaces only the program's own files. Your AI models, settings and chat
-logs stay exactly as they are.
+LiveSubs updates by itself. Each time it opens, it checks for a newer version and downloads it in the
+background. The next time you open LiveSubs, the new version is put in place before anything loads. To
+switch straight away, click **Restart to update** in the **Updates** box. Only the program's own files are
+replaced: your AI models, settings, chat logs and saved sounds stay exactly as they are. You can turn this
+off with **Update by itself when LiveSubs opens**.
+
+You can also update by hand: double-click **Update LiveSubs.bat** in your LiveSubs folder, then close
+LiveSubs and open it again.
 
 If your folder has no *Update LiveSubs.bat* (it was added later), download **LiveSubs.exe**, put it in your
 LiveSubs folder and run it there. It updates that folder and keeps your models, settings and chat logs.
 
 ## Using it
 
-![The LiveSubs control panel](images/control-panel.png)
+![The LiveSubs window, on its Home page](images/control-panel.png)
+
+The pages down the left side hold the settings: **Home** for this call (languages, topic, custom words) and
+the tools, then **Captions**, **Sound**, **AI** and **Settings**. **Start subtitles** is always at the bottom left.
 
 Subtitles start by themselves when the app opens. Drag the caption box to move it, scroll on it to resize
 the text, and right-click it for options. The box shows the newest line, stays up just long enough to read
-it, and goes away until someone speaks again. To keep earlier lines on screen too, raise **Lines on screen**.
+it, and goes away until someone speaks again. If they carry on talking, that line stays up with their new
+words under it. To keep earlier lines on screen too, raise **Lines on screen**.
 Only one LiveSubs runs at a time: if it's already open, opening it again just brings its window back up.
 
 | Keys | Action |
@@ -70,16 +79,25 @@ Only one LiveSubs runs at a time: if it's already open, opening it again just br
 
 A translated screenshot appears where it was taken. Click it or press `Esc` to close it, and right-click
 it to copy the translation. LiveSubs takes its own windows off the screen while the screenshot is made, so
-you can translate what's behind them.
+you can translate what's behind them. Switching to another window puts that window over the translation.
+While you use a LiveSubs window, such as History, the captions go behind it.
 
 Settings worth knowing:
 
 - **Spoken language:** *Auto-detect* learns which languages it's hearing. If you know them, pick them, e.g.
   *Chinese (Mandarin) + English*, and speech is only ever written as those.
 - **Topic:** say what you're listening to, e.g. *"Weekly call with friends, Mandarin and English"*.
-- **Custom words:** names and terms to expect, separated by commas, e.g. *"Mei, Jun, Da'an Park"*.
-- **Captions in:** the language you want to read. Tick **Both ways** to translate in both directions.
+- **Custom words:** click **Edit list...** to keep a list of names and terms that come up, e.g. *Mei*, *Jun*
+  or *Da'an Park*, so they're heard right. Next to each one you can say what it means or who it is, e.g.
+  *达芬奇: Da Vinci, my friend, a guy*, and the translator uses that too. Up to 30 words.
+- **Captions in:** the language you want to read. Turn on **Both ways** to translate in both directions.
 - **Background:** fades the box behind the text. Set it to 0 for text with no box.
+- **Colours** (Settings page): *Auto*, *Dark* or *Light*. *Auto* follows Windows' own light or dark
+  setting. Every LiveSubs window changes straight away.
+- **Save each line's sound and text:** off unless you turn it on. Each caption's sound is kept in the
+  `training` folder, with what was heard and how it was translated, so the AI can be taught your calls
+  later. It records other people's voices, so only use it with their OK. It stays until you delete it
+  (about 115 MB per hour of talking).
 
 If an app runs fullscreen, set it to **Windowed Fullscreen** (borderless). Exclusive fullscreen doesn't let
 any window appear on top.
@@ -88,13 +106,14 @@ any window appear on top.
 
 ![The history window listing each line with its speaker, language and translation](images/history.png)
 
-**History & chat log** shows every translated line and screenshot. Search it, or **Export** it to a text
+**History and chat log** (Home page) shows every translated line and screenshot. Search it, or **Export** it to a text
 file. Only the last 2 sessions are kept; older chat logs delete themselves.
 
 ## Your files
 
 Everything stays in the LiveSubs folder: the AI models (`models/`), your settings (`settings.json`), your
-chat logs (`history/`) and logs for troubleshooting (`*.log`).
+chat logs (`history/`), saved sounds if you turned that on (`training/`), a downloaded update waiting to
+be put in place (`update/`) and logs for troubleshooting (`*.log`).
 
 ## Built with
 
