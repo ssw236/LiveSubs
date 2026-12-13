@@ -14,6 +14,7 @@ After that:  open "LiveSubs" from your desktop or Start menu
 import collections
 import itertools
 import json
+import math
 import os
 import queue
 import re
@@ -282,7 +283,7 @@ NOISE_WORDS = {"thank you.", "you", "bye.", "yeah", "oh", "哦", "네"}
 
 DEFAULTS = {
     "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
-    "topic": "", "words": "", "word_list": None, "theme": "system", "auto_update": True, "hide_english": False, "asr_v": 2,
+    "topic": "", "words": "", "word_list": None, "auto_update": True, "hide_english": False, "asr_v": 2,
     "language": "", "show": "both", "audio_device": "", "app_mode": "all", "apps": [],
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
@@ -5359,22 +5360,19 @@ class HistoryWindow:
 
         mid = ttk.Frame(w, padding=(14, 0, 14, 0))
         mid.pack(fill="both", expand=True)
-        self.text = tk.Text(mid, bg=THEMES["dark"]["card"], fg="#e8e8e8", insertbackground="white", relief="flat",
-                            wrap="word", padx=16, pady=12, spacing1=2, font=("Segoe UI", 11),
-                            cursor="arrow", highlightthickness=1, highlightbackground=UI["border"],
-                            highlightcolor=UI["border"], selectbackground=UI["accent"])
+        self.text = tk.Text(mid, relief="flat", wrap="word", padx=16, pady=12, spacing1=2, font=("Segoe UI", 11),
+                            cursor="arrow", highlightthickness=1)
         sb = ttk.Scrollbar(mid, command=self.text.yview, style="Thin.Vertical.TScrollbar")
         self.text.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y", padx=(6, 0))
         self.text.pack(side="left", fill="both", expand=True)
-        self.text.tag_configure("time", foreground="#7b8594", font=("Consolas", 9))
-        self.text.tag_configure("who", foreground="#9aa4b2", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("eng", foreground="#ffffff", font=("Segoe UI", 12, "bold"),
-                                lmargin1=14, lmargin2=14, spacing3=10)
-        self.text.tag_configure("screen", foreground="#c9a2ff", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("hit", background="#4a3d00")
-        for i, col in enumerate(SPEAKER_COLORS):
-            self.text.tag_configure(f"spk{i}", foreground=col, font=("Segoe UI", 9, "bold"))
+        self.text.tag_configure("time", font=("Consolas", 9))
+        self.text.tag_configure("who", font=("Segoe UI", 9, "bold"))
+        self.text.tag_configure("eng", font=("Segoe UI", 12, "bold"), lmargin1=14, lmargin2=14, spacing3=10)
+        self.text.tag_configure("screen", font=("Segoe UI", 9, "bold"))
+        for i in range(len(SPEAKER_COLORS)):
+            self.text.tag_configure(f"spk{i}", font=("Segoe UI", 9, "bold"))
+        self._paint()
         # read-only, but text can still be selected and copied
         self.text.bind("<Key>", lambda e: None if (e.state & 0x4 and e.keysym.lower() in ("c", "a")) else "break")
 
@@ -5387,6 +5385,20 @@ class HistoryWindow:
         w.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_sessions()
         self.reload()
+
+    def _paint(self):
+        """The log's colours."""
+        self.orig_colour = "#a8dcff"
+        t = self.text
+        t.configure(bg=UI["card"], fg="#e8e8e8", insertbackground=UI["text"], highlightbackground=UI["border"],
+                    highlightcolor=UI["border"], selectbackground=UI["accent"], selectforeground="#ffffff")
+        t.tag_configure("time", foreground="#7b8594")
+        t.tag_configure("who", foreground="#9aa4b2")
+        t.tag_configure("eng", foreground="#ffffff")
+        t.tag_configure("screen", foreground="#c9a2ff")
+        t.tag_configure("hit", background="#4a3d00")
+        for i, col in enumerate(SPEAKER_COLORS):
+            t.tag_configure(f"spk{i}", foreground=col)
 
     # ---- data ----
     def refresh_sessions(self):
@@ -5444,7 +5456,7 @@ class HistoryWindow:
                 t.insert("end", f"{who}{LANG_NAME.get(e.get('lang'), e.get('lang') or '').upper()}\n", tag)
             if e.get("orig"):
                 otag = f"orig_{e.get('lang') or 'x'}"
-                t.tag_configure(otag, foreground="#a8dcff", lmargin1=14, lmargin2=14,
+                t.tag_configure(otag, foreground=self.orig_colour, lmargin1=14, lmargin2=14,
                                 font=(SCRIPT_FONTS.get(e.get("lang"), script_font(e["orig"])), 11))
                 t.insert("end", e["orig"] + "\n", (otag,) if e.get("eng") else (otag, "eng"))
             if e.get("eng"):
@@ -5676,40 +5688,22 @@ THEMES = {
              "text": "#eceef3", "muted": "#a3a9b6", "faint": "#717887",
              "accent": "#5b67f1", "accent_hi": "#6e79f4", "hover": "#2a2e3a", "off": "#323644",
              "off_knob": "#c3c8d2", "dis": "#1e2129", "btn_dis": "#191b22", "accent_dis": "#2f3577",
-             "card_fill": (21, 23, 30, 232), "card_edge": (255, 255, 255, 20), "divider": (255, 255, 255, 13),
+             "card_fill": (19, 21, 34, 212), "card_edge": (255, 255, 255, 20), "divider": (255, 255, 255, 13),
              "nav_pick": (91, 103, 241, 44), "nav_hover": (255, 255, 255, 10), "accent_text": "#8f98ff",
-             "head": ((31, 36, 74, 240), (44, 33, 70, 240)), "scroll": "#333846", "scroll_hi": "#404656",
+             "bubble": (255, 255, 255, 20), "scene": "night",
+             "head": ((31, 36, 74, 220), (44, 33, 70, 220)), "scroll": "#333846", "scroll_hi": "#404656",
              "glows": (("#3d4fd1", 0.36), ("#1b6b58", 0.16), ("#8d2d4a", 0.18), ("#6a3bb0", 0.24)),
              "dark_title": 1},
-    "light": {"bg": "#f1f2f7", "card": "#ffffff", "card2": "#f4f5f9", "field": "#f6f7fa", "border": "#dcdfe7",
-              "text": "#181b23", "muted": "#5d6472", "faint": "#8a909c",
-              "accent": "#4f5ce0", "accent_hi": "#606ce6", "hover": "#e9ebf2", "off": "#d3d7e0",
-              "off_knob": "#ffffff", "dis": "#e8eaef", "btn_dis": "#f1f2f6", "accent_dis": "#b8bdf0",
-              "card_fill": (255, 255, 255, 236), "card_edge": (20, 24, 40, 22), "divider": (20, 24, 40, 15),
-              "nav_pick": (79, 92, 224, 30), "nav_hover": (20, 24, 40, 9), "accent_text": "#4f5ce0",
-              "head": ((226, 230, 255, 245), (240, 230, 253, 245)), "scroll": "#cdd1da", "scroll_hi": "#b6bcc8",
-              "glows": (("#9aa8ff", 0.40), ("#9fe0c6", 0.22), ("#ffb3c1", 0.26), ("#cdb3ff", 0.30)),
-              "dark_title": 0},
 }
-THEME_CHOICES = {"Auto": "system", "Dark": "dark", "Light": "light"}
+# The coloured icons at the start of the settings (left colour, right colour)
+TILE_COLOURS = {"blue": ("#3b82f6", "#5b6cf6"), "violet": ("#8b5cf6", "#a855f7"), "pink": ("#ec4899", "#f4567a"),
+                "orange": ("#f59e0b", "#f97316"), "green": ("#10b981", "#22b8a0"), "teal": ("#06b6d4", "#3b8cf6"),
+                "red": ("#ef4444", "#f66a3c"), "indigo": ("#6366f1", "#8b5cf6"), "slate": ("#64748b", "#8595ab")}
 UI = dict(THEMES["dark"], name="dark")
 
 
-def windows_uses_light():
-    """Is Windows set to light mode for apps?"""
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
-            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 1
-    except Exception:
-        return False
-
-
-def use_theme(choice):
-    """choice: 'system', 'dark' or 'light'. Sets the colours every window is drawn with."""
-    name = choice if choice in THEMES else ("light" if windows_uses_light() else "dark")
+def use_theme(name="dark"):
+    """Sets the colours every window is drawn with."""
     UI.clear()
     UI.update(THEMES[name])
     UI["name"] = name
@@ -5729,6 +5723,14 @@ def themed_window(win):
             hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or int(win.wm_frame(), 16)
             on = ctypes.c_int(UI["dark_title"])
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4)
+            # Windows 11: the title bar and the thin border in the colour of the sky behind the window
+            sky = SCENES[UI.get("scene", "night")]["sky"][0]
+            r, g, b = _rgb(sky)
+            text = "#ffffff" if (0.299 * r + 0.587 * g + 0.114 * b) < 150 else "#111633"
+            for attr, colour in ((35, sky), (34, sky), (36, text)):  # CAPTION, BORDER, TEXT colours
+                cr, cg, cb = _rgb(colour)
+                ref = ctypes.c_uint(cr | (cg << 8) | (cb << 16))
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(ref), 4)
             # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED: draw the title bar again now
             ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
         except Exception:
@@ -5896,21 +5898,113 @@ def rounded_image(w, h, r, fill, outline=None, line=1, gradient=None):
     return body
 
 
+SCENES = {
+    # sky from top to the horizon; mountains from far to near; where the moon or sun is (parts of the window)
+    "night": {"sky": ("#060918", "#121741", "#34275c"), "hills": ("#2f2c63", "#232153", "#18173c", "#0e0e26"),
+              "mist": "#4d3f8a", "orb": (0.905, 0.105), "stars": 260},
+}
+
+
+def _smooth(edge0, edge1, x):
+    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
 def backdrop_image(w, h, pal=None):
-    """The window's background, with soft coloured glows in the corners."""
+    """The window's background: a drawn landscape - mountains under a starry sky with a crescent moon."""
+    import random
+
     from PIL import Image, ImageDraw, ImageFilter
 
     pal = pal or UI
-    sw, sh = max(1, w // 6), max(1, h // 6)
-    im = Image.new("RGB", (sw, sh), _rgb(pal["bg"]))
-    spots = ((0.30, -0.08, 0.42), (0.02, 1.05, 0.36), (1.0, 1.0, 0.40), (0.98, -0.1, 0.25))
-    for (fx, fy, fr), (color, strength) in zip(spots, pal["glows"]):
-        glow = Image.new("L", (sw, sh), 0)
-        r = fr * sw
-        ImageDraw.Draw(glow).ellipse((fx * sw - r, fy * sh - r, fx * sw + r, fy * sh + r), fill=int(255 * strength))
-        glow = glow.filter(ImageFilter.GaussianBlur(r * 0.55))
-        im = Image.composite(Image.new("RGB", (sw, sh), _rgb(color)), im, glow)
-    return im.resize((w, h), Image.BICUBIC).convert("RGBA")
+    sc = SCENES[pal.get("scene", "night")]
+    rnd = random.Random(11)  # the same picture every time
+    w, h = max(2, w), max(2, h)
+    S = min(w, h) / 664  # sizes below are for a window 664 high
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    # the sky: three colours top to bottom
+    top, mid, low = (np.array(_rgb(c), np.float32) for c in sc["sky"])
+    t = (yy / h)[..., None]
+    img = np.where(t < 0.5, top + (mid - top) * (t / 0.5), mid + (low - mid) * ((t - 0.5) / 0.5))
+
+    def over(colour, alpha, box=None):
+        """Lays a colour over the picture, as strong as alpha (0-1, an array the size of box)."""
+        c = np.array(_rgb(colour) if isinstance(colour, str) else colour, np.float32)
+        x0, y0, x1, y1 = box or (0, 0, w, h)
+        a = alpha[..., None] if np.ndim(alpha) else alpha
+        img[y0:y1, x0:x1] = img[y0:y1, x0:x1] * (1 - a) + c * a
+
+    def window(cx, cy, r):
+        x0, y0 = max(0, int(cx - r)), max(0, int(cy - r))
+        x1, y1 = min(w, int(cx + r) + 2), min(h, int(cy + r) + 2)
+        return (x0, y0, x1, y1), xx[y0:y1, x0:x1] - cx, yy[y0:y1, x0:x1] - cy
+
+    ox, oy = sc["orb"][0] * w, sc["orb"][1] * h
+    # a faint band of the Milky Way, across from bottom left to top right
+    band = np.abs((yy / h - 0.75) + (xx / w) * 0.75) / 0.16
+    noise = Image.effect_noise((max(2, w // 12), max(2, h // 12)), 70).filter(ImageFilter.GaussianBlur(2))
+    cloudy = np.array(noise.resize((w, h), Image.BICUBIC).filter(ImageFilter.GaussianBlur(6 * S)),
+                      np.float32) / 255
+    cloudy = (cloudy - cloudy.min()) / max(1e-6, np.ptp(cloudy))
+    over("#7c6fd6", np.exp(-band ** 2) * (0.10 + 0.16 * cloudy) * _smooth(0.75, 0.2, yy / h))
+    # stars: soft points, a few with rays; more of them higher up
+    for _ in range(sc["stars"]):
+        x, y = rnd.random() * w, (rnd.random() ** 1.6) * h * 0.66
+        if (y < 0.16 * h and x > 0.23 * w) or 0.23 * w < x < 0.37 * w:  # none beside titles and headings
+            continue
+        big = rnd.random() < 0.06
+        s = (0.55 + rnd.random() * 0.5) * (1.6 if big else 1.0) * max(1.0, S)
+        b = (0.35 + rnd.random() * 0.55) * (1.0 if big else 0.85) * (1 - 0.6 * y / (h * 0.66))
+        tint = rnd.choice(("#ffffff", "#ffffff", "#dfe6ff", "#fff1dc", "#e6dcff"))
+        r = 14 * S if big else 4 * s
+        box, dx, dy = window(x, y, r)
+        a = b * np.exp(-(dx * dx + dy * dy) / (2 * s * s))
+        if big:  # a little sparkle
+            a += 0.35 * b * np.exp(-np.abs(dx) / (4.5 * S)) * np.exp(-dy * dy / 0.35)
+            a += 0.35 * b * np.exp(-np.abs(dy) / (4.5 * S)) * np.exp(-dx * dx / 0.35)
+            a += 0.18 * b * np.exp(-(dx * dx + dy * dy) / (2 * (3.2 * s) ** 2))
+        over(tint, np.clip(a, 0, 1), box)
+    # the moon: a halo, then a crescent with the rest of it just showing
+    R = 15 * S
+    box, dx, dy = window(ox, oy, R * 9)
+    d = np.sqrt(dx * dx + dy * dy)
+    over("#8c82ff", 0.22 * np.exp(-np.maximum(0, d - R) / (2.2 * R)) * _smooth(R * 9, R * 3, d), box)
+    over("#cfc8ff", 0.18 * np.exp(-np.maximum(0, d - R) / (0.7 * R)), box)
+    disc = _smooth(R + 0.7, R - 0.7, d)
+    over("#aeb3e6", 0.16 * disc, box)  # the dark part, faintly lit
+    sx, sy = dx - 0.42 * R, dy + 0.2 * R  # the shadow that makes the crescent
+    shadow = _smooth(R * 0.92 - 0.8, R * 0.92 + 0.8, np.sqrt(sx * sx + sy * sy))
+    shade = 0.88 + 0.12 * _smooth(-R, R, -dx - dy)  # a touch brighter towards the lit edge
+    over("#f6f3ff", disc * shadow * shade, box)
+    sky = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
+
+    # mountains, far to near: pointed peaks with small bumps, a little haze in front of the further ones
+    k = 2
+    xs = np.linspace(0, 1, 260)
+    for i, colour in enumerate(sc["hills"]):
+        base = (0.50 + i * 0.11) * h
+        ridge = np.zeros_like(xs)
+        for _j in range(4):
+            f, ph = rnd.uniform(1.2, 5.5) * (1 + i * 0.35), rnd.uniform(0, 6.3)
+            ridge += (1 - np.abs(np.sin(xs * f * np.pi / 2 + ph))) ** 1.6 / f
+        bumps = np.convolve(np.array([rnd.uniform(-1, 1) for _ in xs]), np.ones(3) / 3, "same")
+        ridge = (ridge - ridge.min()) / max(1e-6, np.ptp(ridge)) * (0.13 - i * 0.015) * h + bumps * 0.008 * h
+        mask = Image.new("L", (w * k, h * k), 0)
+        pts = [(float(x * w * k), float((base - y) * k)) for x, y in zip(xs, ridge)] + [(w * k, h * k), (0, h * k)]
+        ImageDraw.Draw(mask).polygon(pts, fill=255)
+        mask = mask.resize((w, h), Image.LANCZOS)
+        # a gentle shading: the tops of the hills a little lighter
+        lit = np.array(_rgb(colour), np.float32)
+        g = _smooth(base - 0.15 * h, base + 0.25 * h, yy[:, :1])
+        shade = lit * (1.06 - 0.10 * g)
+        hill = np.broadcast_to(np.clip(shade, 0, 255)[:, None, :] if shade.ndim == 2 else shade, (h, w, 3))
+        sky.paste(Image.fromarray(np.ascontiguousarray(hill.reshape(h, w, 3)).astype(np.uint8), "RGB"), (0, 0), mask)
+        if i < len(sc["hills"]) - 1:
+            v = (yy[:, 0] - (base - 0.02 * h)) / (0.12 * h)
+            haze = (70 * np.clip(v, 0, 1) * (1 - np.clip(v - 1, 0, 1))).astype(np.uint8)
+            sky.paste(Image.new("RGBA", (w, h), (*_rgb(sc["mist"]), 255)), (0, 0),
+                      Image.fromarray(np.repeat(haze[:, None], w, axis=1), "L"))
+    return sky
 
 
 PANELS = []  # every Panel on screen, so new colours can be put on all of them at once
@@ -5938,9 +6032,7 @@ class Panel:
         self.c = tk.Canvas(root, highlightthickness=0, bd=0, bg=UI["bg"])
         self.shapes = []   # on the background: (page, kind, x, y, w, h, radius, fill, edge, gradient) - colour keys
         self.texts = []    # (canvas item, colour key or None)
-        self.widgets = []  # controls that draw themselves; each has retheme()
         self.combos = []
-        self.hooks = []    # anything else to do when the colours change
         self.photos = []
         self._fonts = {}
         self._backs = {}   # (theme, page) -> background picture
@@ -6009,6 +6101,22 @@ class Panel:
     def line(self, x, y, w):
         self.shapes.append((self.group, 1, x, y, w, 1, 0, "divider", None, None))
 
+    def tile(self, x, y, s, colours, glyph, size=12):
+        """A small rounded square in two colours with a white icon in it."""
+        self.shapes.append((self.group, 2, x, y, s, s, round(s * 0.28), None, None, colours))
+        item = self.text(x + s / 2, y + s / 2, glyph, font=(_icon_font(), size), fill="#ffffff", anchor="center")
+        self._colour_glyph(item, colours)
+
+    def _colour_glyph(self, item, colours):
+        r, g, b = (int(v + (255 - v) * 0.3) for v in _rgb(colours[0]))  # the icon in its colour, a little lighter
+        self.c.itemconfig(item, fill=f"#{r:02x}{g:02x}{b:02x}")
+
+    def bubble(self, x, y, w, h, colour):
+        """A speech bubble: colour is a colour key, or (left colour, right colour)."""
+        two = isinstance(colour, tuple) and len(colour) == 2 and isinstance(colour[0], str)
+        self.shapes.append((self.group, 1, x, y, w, h, 13, None if two else colour, None if two else "card_edge",
+                            colour if two else None))
+
     def chip(self, x, y, text):
         """A small key name in a box, like Ctrl+Alt+T; x is where it ends. Returns where it starts."""
         f = ("Segoe UI Semibold", 9)
@@ -6076,14 +6184,22 @@ class Panel:
     # ---- drawing the background ----
     def _render(self, page, pal):
         """The background picture for one page, in the colours `pal` (PIL; can run off the main thread)."""
-        from PIL import Image
+        from PIL import Image, ImageFilter
 
         W, H = self.size
         im = backdrop_image(W, H, pal)
         shapes = sorted((s for s in self.shapes if s[0] in (None, page)), key=lambda s: s[1])  # cards, then fields
-        for _pg, _kind, x, y, w, h, r, fill, edge, grad in shapes:
-            box = rounded_image(self.p(x + w) - self.p(x), self.p(y + h) - self.p(y), self.p(r), pal[fill],
-                                pal[edge] if edge else None, max(1, self.p(1)), pal[grad] if grad else None)
+        col = lambda v: pal[v] if isinstance(v, str) and v in pal else v  # noqa: E731 - a colour key, or a colour
+        for _pg, kind, x, y, w, h, r, fill, edge, grad in shapes:
+            bw, bh = self.p(x + w) - self.p(x), self.p(y + h) - self.p(y)
+            if kind == 0:  # a card is frosted glass: the scenery behind it is blurred
+                at = (self.p(x), self.p(y), self.p(x) + bw, self.p(y) + bh)
+                im.paste(im.crop(at).filter(ImageFilter.GaussianBlur(self.p(16))), at[:2],
+                         rounded_image(bw, bh, self.p(r), "#ffffff").getchannel("A"))
+            if kind == 2:  # an icon square: tinted glass, with the icon in its colour
+                c0 = _rgb(grad[0])
+                fill, edge, grad = (*c0, 46), (*c0, 80), None
+            box = rounded_image(bw, bh, self.p(r), col(fill), col(edge), max(1, self.p(1)), col(grad))
             im.alpha_composite(box, (self.p(x), self.p(y)))
         return im.convert("RGB")
 
@@ -6094,12 +6210,10 @@ class Panel:
         self.c.itemconfig(self.bg, image=self._backs[key])
 
     def _draw_later(self):
-        """Draws the other pages' backgrounds (in both colour schemes) while nothing else is happening,
-        so switching page or colours later is instant."""
+        """Draws the other pages' backgrounds while nothing else is happening, so switching page is instant."""
         import threading
 
-        todo = [(name, pg) for name in (UI["name"], *[n for n in THEMES if n != UI["name"]])
-                for pg in (self.pages or [None]) if (name, pg) not in self._backs]
+        todo = [(name, pg) for name in THEMES for pg in (self.pages or [None]) if (name, pg) not in self._backs]
         done = []
 
         def work():
@@ -6137,53 +6251,18 @@ class Panel:
             self._draw_back()
         self._draw_later()
 
-    def retheme(self):
-        """Puts the current colours (UI) on everything, without making anything again."""
-        self.c.config(bg=UI["bg"])
-        for item, role in self.texts:
-            if role:
-                self.c.itemconfig(item, fill=UI[role])
-        for w in self.widgets:
-            w.retheme()
-        for cb in self.combos:  # the list that drops down was made with the old colours
-            try:
-                pop = cb.tk.call("ttk::combobox::PopdownWindow", cb)
-                cb.tk.call(f"{pop}.f.l", "configure", "-background", UI["card2"], "-foreground", UI["text"],
-                           "-selectbackground", UI["accent"], "-selectforeground", "#ffffff")
-            except Exception:
-                pass
-        self._draw_back()
-        for hook in self.hooks:
-            hook()
-
-
-def retheme_all(root):
-    """Puts new colours on every LiveSubs window that's open, straight away (UI must already hold them)."""
-    setup_theme(root)
-    for pn in list(PANELS):
-        try:
-            themed_window(pn.c.winfo_toplevel())
-            pn.retheme()
-        except Exception as e:
-            log("Couldn't recolour a window:", e)
-
-
 class Drawn:
-    """A control drawn on a Panel from small pictures, kept for each colour scheme."""
+    """A control drawn on a Panel from small pictures, each made once."""
 
     def __init__(self, panel):
         self.pn = panel
         self._pics = {}
-        panel.widgets.append(self)
 
     def pic(self, key, make):
-        k = (UI["name"], key)
+        k = key
         if k not in self._pics:
             self._pics[k] = self.pn.photo(make())
         return self._pics[k]
-
-    def retheme(self):
-        self._draw()
 
 
 class PillButton(Drawn):
@@ -6341,49 +6420,6 @@ class Slider(Drawn):
         c.itemconfig(self.value, text=self.show(v))
 
 
-class Segmented(Drawn):
-    """A row of choices drawn on a Panel, one picked (like Auto / Dark / Light)."""
-
-    def __init__(self, panel, x, y, options, value, command, seg_w=62, h=34):
-        super().__init__(panel)
-        self.options, self.command = list(options), command
-        c, p = panel.c, panel.p
-        self.w, self.h = seg_w * len(self.options) + 6, h
-        self.base = c.create_image(p(x), p(y), anchor="nw")
-        self.pick = c.create_image(0, 0, anchor="nw")
-        self.items, self.x, self.y, self.seg_w = [], x + 3, y + 3, seg_w
-        for i, name in enumerate(self.options):
-            tag = f"seg{id(self)}_{i}"
-            panel.hitbox(self.x + i * seg_w, y, seg_w, h, tag)
-            label = c.create_text(p(self.x + i * seg_w + seg_w / 2), p(y + h / 2), text=name, font=UI_BOLD, tags=tag)
-            self.items.append(label)
-            c.tag_bind(tag, "<ButtonRelease-1>", lambda e, n=name: self.set(n, True))
-            c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
-            c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
-        self.value = None
-        self.set(value)
-
-    def _draw(self):
-        p, c = self.pn.p, self.pn.c
-        i = self.options.index(self.value)
-        c.itemconfig(self.base, image=self.pic("base", lambda: rounded_image(p(self.w), p(self.h), p(10), UI["field"],
-                                                                             UI["border"], max(1, p(1)))))
-        c.itemconfig(self.pick, image=self.pic("pick", lambda: rounded_image(p(self.seg_w), p(self.h - 6), p(8),
-                                                                             UI["accent"])))
-        c.coords(self.pick, p(self.x + i * self.seg_w), p(self.y))
-        for j, item in enumerate(self.items):
-            c.itemconfig(item, fill="#ffffff" if j == i else UI["muted"])
-        c.tag_raise(self.pick, self.base)
-        for item in self.items:
-            c.tag_raise(item, self.pick)
-
-    def set(self, value, user=False):
-        self.value = value if value in self.options else self.options[0]
-        self._draw()
-        if user and self.command:
-            self.command(self.value)
-
-
 class NavItem(Drawn):
     """A page in the side bar: an icon and a name; the picked one is highlighted."""
 
@@ -6426,6 +6462,47 @@ class NavItem(Drawn):
         c.itemconfig(self.icon, fill=UI["accent_text"] if self.picked else UI["muted"])
         c.itemconfig(self.label, fill=UI["text"] if self.picked else UI["muted"],
                      font=UI_BOLD if self.picked else UI_FONT)
+
+
+class Wave(Drawn):
+    """A small sound wave; step(True) moves it, step(False) lays it flat."""
+    BARS, FRAMES = 9, 36  # 36 steps of 0.14 s: one slow sway every 5 seconds
+
+    def __init__(self, panel, x, y):
+        super().__init__(panel)
+        self.item = panel.c.create_image(panel.p(x), panel.p(y), anchor="w")
+        self.frame = None
+        self.i = 0
+        self._draw()
+
+    def _make(self, frame):
+        from PIL import Image
+
+        p, n, bw, gap = self.pn.p, self.BARS, 3, 3
+        im = Image.new("RGBA", (p(n * bw + (n - 1) * gap), p(24)), (0, 0, 0, 0))
+        for j in range(n):
+            if frame is None:
+                h = 4
+            else:
+                shape = 0.45 + 0.55 * math.sin(math.pi * (j + 1) / (n + 1))
+                h = 4 + 18 * shape * abs(math.sin(j * 0.9 + frame * 2 * math.pi / self.FRAMES))
+            bar = rounded_image(p(bw), max(p(3), p(h)), p(bw / 2), UI["accent_text"])
+            im.alpha_composite(bar, (p(j * (bw + gap)), (im.height - bar.height) // 2))
+        return im
+
+    def _draw(self):
+        f = self.frame
+        self.pn.c.itemconfig(self.item, image=self.pic(("wave", f), lambda: self._make(f)))
+
+    def step(self, live):
+        if live:
+            self.i = (self.i + 1) % self.FRAMES
+            self.frame = self.i
+        elif self.frame is None:
+            return
+        else:
+            self.frame = None
+        self._draw()
 
 
 class Dot:
@@ -6530,7 +6607,7 @@ class App:
                 r.iconbitmap(default=ICON_PATH)
             except Exception:
                 pass
-        use_theme(c.get("theme", "system"))
+        use_theme()
         setup_theme(r)
         pn = self.panel = Panel(r)
         cv = pn.c
@@ -6542,6 +6619,8 @@ class App:
         PAD = 20
         INNER = CW - 2 * PAD
         ROW, CTRL = 50, 280       # row height; width of the control on the right of a row
+        TILE = 30                 # the coloured icon at the start of a row
+        T = TILE_COLOURS
 
         # ---- side bar ----
         pn.card(M, M, SB, H - 2 * M)
@@ -6576,14 +6655,19 @@ class App:
 
         # ---- the pages ----
         class Page:
-            """A page: a title, then groups of rows in cards."""
+            """A page: a title, then groups of rows in cards. A row can start with a coloured icon:
+            ic=(glyph, colour name in TILE_COLOURS)."""
 
-            def __init__(page, key, title=None, about=None):
+            def __init__(page, key, title=None, about=None, ic=None):
                 pn.begin_page(key)
                 page.y = M
                 if title:
-                    pn.text(X + 4, M + 24, title, font=("Segoe UI Semibold", 20))
-                    pn.text(X + 4, M + 54, about, fill=UI["muted"])
+                    tx = X + 4
+                    if ic:
+                        pn.tile(X + 2, M + 8, 52, T[ic[1]], ic[0], size=20)
+                        tx = X + 70
+                    pn.text(tx, M + 22, title, font=("Segoe UI Semibold", 20))
+                    pn.text(tx, M + 52, about, fill=UI["muted"])
                     page.y = M + 76
                 page.top = None
 
@@ -6605,46 +6689,57 @@ class App:
                 page.close()
                 pn.end_page()
 
-            def _next(page):
+            def _next(page, indent):
                 if page.rows:
-                    pn.line(X + PAD, page.y, INNER)
+                    pn.line(X + PAD + indent, page.y, INNER - indent)
                 page.rows += 1
 
-            def label(page, text, note=None, note_var=None, ctrl=CTRL, h=ROW):
+            def _icon(page, ic, y, h):
+                if not ic:
+                    return 0
+                pn.tile(X + PAD, y + (h - TILE) / 2, TILE, T[ic[1]], ic[0])
+                return TILE + 14
+
+            def label(page, text, note=None, note_var=None, ctrl=CTRL, h=ROW, ic=None):
                 """A row's name (and a note under it); returns (where its control goes, row top, row height)."""
-                page._next()
-                room = INNER - ctrl - 16
+                page._next(TILE + 14 if ic else 0)
+                off = page._icon(ic, page.y, h)
+                room = INNER - ctrl - 16 - off
                 if note or note_var is not None:
-                    pn.text(X + PAD, page.y + h / 2 - 9, text, fit=room)
-                    pn.text(X + PAD, page.y + h / 2 + 10, note or "", var=note_var, font=UI_SMALL,
+                    pn.text(X + PAD + off, page.y + h / 2 - 9, text, fit=room)
+                    pn.text(X + PAD + off, page.y + h / 2 + 10, note or "", var=note_var, font=UI_SMALL,
                             fill=UI["faint"], fit=room)
                 else:
-                    pn.text(X + PAD, page.y + h / 2, text, fit=room)
+                    pn.text(X + PAD + off, page.y + h / 2, text, fit=room)
                 y = page.y
                 page.y += h
                 return X + PAD + INNER - ctrl, y, h
 
-            def select(page, text, values, note=None, w=CTRL, extra=0):
-                x0, y, h = page.label(text, note, ctrl=w)
+            def select(page, text, values, note=None, w=CTRL, extra=0, ic=None):
+                x0, y, h = page.label(text, note, ctrl=w, ic=ic)
                 return pn.combobox(cv, x0, y + (h - 34) / 2, w, values, extra)
 
-            def button(page, text, note, label, command, w=120, note_var=None, keys=None):
-                x0, y, h = page.label(text, note, note_var=note_var, ctrl=w + (130 if keys else 0))
+            def button(page, text, note, label, command, w=120, note_var=None, keys=None, ic=None):
+                x0, y, h = page.label(text, note, note_var=note_var, ctrl=w + (130 if keys else 0), ic=ic)
                 if keys:
                     pn.chip(x0 + 118, y + h / 2, keys)
                 return PillButton(pn, X + PAD + INNER - w, y + (h - 34) / 2, w, 34, label, command)
 
-            def toggle(page, var, command, text, note=None):
-                page._next()
-                t = Toggle(pn, X + PAD, page.y, INNER, var, command, text, note, h=ROW)
+            def toggle(page, var, command, text, note=None, ic=None):
+                off = TILE + 14 if ic else 0
+                page._next(off)
+                y = page.y
+                t = Toggle(pn, X + PAD + off, y, INNER - off, var, command, text, note, h=ROW)
+                page._icon(ic, y, t.bottom - y)
                 page.y = t.bottom
                 return t
 
-            def slider(page, text, var, lo, hi, command, show):
-                x0, y, h = page.label(text)
+            def slider(page, text, var, lo, hi, command, show, ic=None):
+                x0, y, h = page.label(text, ic=ic)
                 Slider(pn, x0 - 8, y + h / 2 - 17, CTRL + 8, var, lo, hi, command, show)
 
-        # Home: how things are going, this call's settings, and the tools
+        # Home: how things are going (with a picture of a line being heard and translated), this call's
+        # settings, and the tools
         pg = Page("home")
         HERO = 128
         pn.card(X, M, CW, HERO, gradient=True)
@@ -6655,76 +6750,93 @@ class App:
         self.tr_dot = Dot(pn, pn.right(chip) + 16, M + 28)
         chip = pn.text(pn.right(chip) + 26, M + 28, "Translator", fill=UI["muted"], font=UI_SMALL)
         self.hear_var = tk.StringVar()
-        pn.text(pn.right(chip) + 18, M + 28, var=self.hear_var, fill=UI["faint"], font=UI_SMALL, fit=300)
-        pn.text(hx, M + 66, var=self.status_var, font=("Segoe UI", 21, "bold"), fit=CW - 48)
+        art = X + CW - 22 - 250  # where the picture starts
+        pn.text(pn.right(chip) + 18, M + 28, var=self.hear_var, fill=UI["faint"], font=UI_SMALL,
+                fit=art - pn.right(chip) - 36)
+        pn.text(hx, M + 66, var=self.status_var, font=("Segoe UI", 19, "bold"), fit=art - hx - 12)
         self.tr_var = tk.StringVar(value="Starting...")
-        pn.text(hx, M + 100, var=self.tr_var, fill=UI["muted"], fit=CW - 48)
+        pn.text(hx, M + 100, var=self.tr_var, fill=UI["muted"], fit=art - hx - 16)
+        # what was heard: a sound wave (it moves while subtitles are on) and the words...
+        pn.bubble(art, M + 22, 204, 38, "bubble")
+        self.wave = Wave(pn, art + 14, M + 41)
+        pn.text(art + 78, M + 41, "你好！最近怎么样？", font=("Microsoft YaHei UI", 10))
+        # ...and its translation
+        pn.bubble(art + 58, M + 70, 192, 38, ("#5b67f1", "#9b5cf0"))
+        pn.text(art + 58 + 96, M + 89, "Hi! How have you been?", fill="#ffffff", font=UI_BOLD, anchor="center")
         pg.y = M + HERO + 8
 
         pg.group("This call")
-        self.lang_cb = pg.select("Spoken language", [spoken_label(code) for _, code in LANGUAGES])
+        self.lang_cb = pg.select("Spoken language", [spoken_label(code) for _, code in LANGUAGES],
+                                 ic=("", "blue"))
         self.lang_cb.set(spoken_label(c["language"] if c["language"] in dict(LANGUAGES).values() else ""))
         self.lang_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
-        self.target_cb = pg.select("Captions in", [n for n, _ in TARGETS])
+        self.target_cb = pg.select("Captions in", [n for n, _ in TARGETS], ic=("", "violet"))
         self.target_cb.set(next((n for n, code in TARGETS if code == c["target"]), "English"))
         self.target_cb.bind("<<ComboboxSelected>>", lambda e: self.target_changed())
         self.both_var = tk.BooleanVar(value=c["both_ways"])
-        self.both_cb = pg.toggle(self.both_var, self.target_changed, "Both ways")
+        self.both_cb = pg.toggle(self.both_var, self.target_changed, "Both ways", ic=("", "indigo"))
         self.topic_var = tk.StringVar(value=c["topic"])
-        x0, y, h = pg.label("Topic", "What the call is about")
+        x0, y, h = pg.label("Topic", "What the call is about", ic=("", "teal"))
         te = pn.entry(cv, x0, y + (h - 34) / 2, CTRL, self.topic_var)
         te.bind("<FocusOut>", lambda e: self.hints_changed())
         te.bind("<Return>", lambda e: self.hints_changed())
         self.words_var = tk.StringVar()
-        pg.button("Custom words", None, "Edit list...", self.edit_words, note_var=self.words_var)
+        pg.button("Custom words", None, "Edit list...", self.edit_words, note_var=self.words_var,
+                  ic=("", "orange"))
         self._sync_words_label()
 
         pg.group("Tools")
         pg.button("Translate part of the screen", "Pick a box and read it in your language", "Translate",
-                  self.start_snip, keys=HOTKEY_LABEL)
-        pg.button("History and chat log", "Everything said, with the translations", "Open", self.open_history)
+                  self.start_snip, keys=HOTKEY_LABEL, ic=("", "pink"))
+        pg.button("History and chat log", "Everything said, with the translations", "Open", self.open_history,
+                  ic=("", "green"))
         pg.end()
 
         # Captions
-        pg = Page("captions", "Captions", "How the captions look and behave on screen.")
+        pg = Page("captions", "Captions", "How the captions look and behave on screen.", ic=("", "violet"))
         pg.group("Look")
-        self.show_cb = pg.select("Show", list(SHOW_MODES))
+        self.show_cb = pg.select("Show", list(SHOW_MODES), ic=("", "violet"))
         self.show_cb.set({v: k2 for k2, v in SHOW_MODES.items()}.get(c["show"], "Original + translation"))
         self.show_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
 
-        def slider(text, key, lo, hi, cast, show):
+        def slider(text, key, lo, hi, cast, show, ic):
             var = tk.DoubleVar(value=c[key])
-            pg.slider(text, var, lo, hi, lambda v: self.look_changed(key, cast(v)), show)
+            pg.slider(text, var, lo, hi, lambda v: self.look_changed(key, cast(v)), show, ic=ic)
             return var
 
-        self.font_var = slider("Text size", "font", 10, 48, int, lambda v: f"{int(v)}")
-        slider("Background", "opacity", 0.0, 1.0, float, lambda v: f"{round(v * 100)}%")  # 0 = no box
-        slider("Max width", "width", 0.25, 1.0, float, lambda v: f"{round(v * 100)}%")
-        slider("Lines on screen", "history", 1, 4, lambda v: int(round(v)), lambda v: f"{int(round(v))}")
+        self.font_var = slider("Text size", "font", 10, 48, int, lambda v: f"{int(v)}", ("", "blue"))
+        slider("Background", "opacity", 0.0, 1.0, float, lambda v: f"{round(v * 100)}%",  # 0 = no box
+               ("", "pink"))
+        slider("Max width", "width", 0.25, 1.0, float, lambda v: f"{round(v * 100)}%", ("", "teal"))
+        slider("Lines on screen", "history", 1, 4, lambda v: int(round(v)), lambda v: f"{int(round(v))}",
+               ("", "orange"))
         pg.group("Behaviour")
         self.spk_var = tk.BooleanVar(value=c["speakers"])
-        pg.toggle(self.spk_var, lambda: self.look_changed("speakers", self.spk_var.get()), "Label different speakers")
+        pg.toggle(self.spk_var, lambda: self.look_changed("speakers", self.spk_var.get()), "Label different speakers",
+                  ic=("", "green"))
         self.hide_en_var = tk.BooleanVar(value=c["hide_english"])
         pg.toggle(self.hide_en_var, lambda: self.look_changed("hide_english", self.hide_en_var.get()),
-                  "Hide lines that don't need translating")
+                  "Hide lines that don't need translating", ic=("", "slate"))
         self.click_var = tk.BooleanVar(value=c["click_through"])
         pg.toggle(self.click_var, lambda: self.set_locked(self.click_var.get()), "Lock captions in place",
-                  f"Clicks go through to what's behind  ·  {HOTKEY_LOCK_LABEL}")
+                  f"Clicks go through to what's behind  ·  {HOTKEY_LOCK_LABEL}", ic=("", "red"))
         self.overlay.on_lock = self.set_locked
-        x0, y, h = pg.label("Caption box", f"Drag it to move it  ·  {HOTKEY_HIDE_LABEL} hides it", ctrl=228)
+        x0, y, h = pg.label("Caption box", f"Drag it to move it  ·  {HOTKEY_HIDE_LABEL} hides it", ctrl=228,
+                            ic=("", "indigo"))
         self.vis_btn = PillButton(pn, x0, y + (h - 34) / 2, 110, 34, "Hide box", self.toggle_visible)
         PillButton(pn, x0 + 118, y + (h - 34) / 2, 110, 34, "Reset place", self.overlay.reset_position)
         pg.end()
 
         # Sound
-        pg = Page("sound", "Sound", "Which sound LiveSubs listens to.")
+        pg = Page("sound", "Sound", "Which sound LiveSubs listens to.", ic=("", "teal"))
         pg.group("Listening")
-        self.appmode_cb = pg.select("Listen to", list(APP_MODES))
+        self.appmode_cb = pg.select("Listen to", list(APP_MODES), ic=("", "teal"))
         self.appmode_cb.set({v: k2 for k2, v in APP_MODES.items()}.get(c["app_mode"], "All apps"))
         self.appmode_cb.bind("<<ComboboxSelected>>", lambda e: self.app_mode_changed())
         self.apps_var = tk.StringVar()
-        self.apps_btn = pg.button("Apps", None, "Choose...", self.pick_apps, note_var=self.apps_var)
-        x0, y, h = pg.label("Output device", "Where the call's sound comes out")
+        self.apps_btn = pg.button("Apps", None, "Choose...", self.pick_apps, note_var=self.apps_var,
+                                  ic=("", "blue"))
+        x0, y, h = pg.label("Output device", "Where the call's sound comes out", ic=("", "violet"))
         self.audio_cb = pn.combobox(cv, x0, y + (h - 34) / 2, CTRL - 42, [])
         self.audio_cb.bind("<<ComboboxSelected>>", lambda e: self.audio_changed())
         PillButton(pn, x0 + CTRL - 34, y + (h - 34) / 2, 34, 34, "↻", self.refresh_audio)
@@ -6732,48 +6844,58 @@ class App:
         pg.end()
 
         # AI
-        pg = Page("ai", "AI", "The models that hear and translate.")
+        pg = Page("ai", "AI", "The models that hear and translate.", ic=("", "orange"))
         pg.group("Models")
-        self.engine_cb = pg.select("Speech model", list(ENGINES), w=CTRL + 60, extra=150)
+        self.engine_cb = pg.select("Speech model", list(ENGINES), w=CTRL + 60, extra=150, ic=("", "pink"))
         self.engine_cb.set({v: k2 for k2, v in ENGINES.items()}[c["engine"]])
         self.engine_cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
-        self.dev_cb = pg.select("Runs on", list(DEVICES))
+        self.dev_cb = pg.select("Runs on", list(DEVICES), ic=("", "orange"))
         self.dev_cb.set({v: k2 for k2, v in DEVICES.items()}.get(c["device"], "Auto"))
         self.dev_cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
         choices = translator_choices(c)
-        self.tr_cb = pg.select("Translator", list(choices))
+        self.tr_cb = pg.select("Translator", list(choices), ic=("", "violet"))
         self.tr_cb.set({v: k2 for k2, v in choices.items()}.get(c["translator"], next(iter(choices))))
         self.tr_cb.bind("<<ComboboxSelected>>", lambda e: self.translator_changed())
         pg.group("Speed")
         self.game_var = tk.BooleanVar(value=c["game_mode"])
         pg.toggle(self.game_var, self.game_mode_changed, "Game mode",
-                  "Smoother games; each caption shows when its line ends")
+                  "Smoother games; each caption shows when its line ends", ic=("", "green"))
         pg.end()
 
         # Settings
-        pg = Page("settings", "Settings", "Look, start-up and updates.")
+        pg = Page("settings", "Settings", "Start-up and updates.", ic=("", "slate"))
         pg.group("General")
-        x0, y, h = pg.label("Colours", "Auto follows Windows", ctrl=3 * 70 + 6)
-        theme = {v: k for k, v in THEME_CHOICES.items()}.get(c.get("theme"), "Auto")
-        self.theme_seg = Segmented(pn, x0, y + (h - 36) / 2, list(THEME_CHOICES), theme, self.theme_changed,
-                                   seg_w=70, h=36)
         self.auto_var = tk.BooleanVar(value=c["autostart"])
-        pg.toggle(self.auto_var, self.simple_changed, "Start subtitles when LiveSubs opens")
+        pg.toggle(self.auto_var, self.simple_changed, "Start subtitles when LiveSubs opens", ic=("", "green"))
         self.save_audio_var = tk.BooleanVar(value=c["save_audio"])
         pg.toggle(self.save_audio_var, lambda: self.look_changed("save_audio", self.save_audio_var.get()),
-                  "Save each line's sound and text", "To teach the AI later. Only with everyone's OK.")
+                  "Save each line's sound and text", "To teach the AI later. Only with everyone's OK.",
+                  ic=("", "orange"))
         pg.group("Updates")
         self.auto_update_var = tk.BooleanVar(value=c.get("auto_update", True))
-        pg.toggle(self.auto_update_var, self.auto_update_changed, "Update by itself when LiveSubs opens")
+        pg.toggle(self.auto_update_var, self.auto_update_changed, "Update by itself when LiveSubs opens",
+                  ic=("", "blue"))
         self.update_var = tk.StringVar(value=getattr(self, "_update_text", ""))
         self.update_btn = pg.button("Version", None, "Check now", self.check_updates_now, w=150,
-                                    note_var=self.update_var)
+                                    note_var=self.update_var, ic=("", "slate"))
         pg.end()
 
         pn.finish(W, H, "home")
         self._sync_device_box()
         self._sync_app_widgets()
         self._sync_target_widgets()
+        self._wave_tick()
+
+    def _wave_tick(self):
+        """Moves the sound wave on the Home page while subtitles are on (only while it can be seen)."""
+        try:
+            if not self.root.winfo_exists():
+                return
+            live = (getattr(self, "listener", None) is not None and self.panel.page == "home" and self.root.state() == "normal")
+            self.wave.step(live)
+            self.root.after(140 if live else 500, self._wave_tick)
+        except Exception:
+            pass
 
     def _sync_target_widgets(self):
         target = self.cfg.get("target") or "en"
@@ -7149,8 +7271,6 @@ class App:
         mean_t = tk.Text(cv, height=3, wrap="word", bg=UI["field"], fg=UI["text"], insertbackground=UI["text"],
                          relief="flat", highlightthickness=0, borderwidth=0, font=UI_FONT,
                          selectbackground=UI["accent"])
-        pn.hooks.append(lambda: mean_t.configure(bg=UI["field"], fg=UI["text"], insertbackground=UI["text"],
-                                                 selectbackground=UI["accent"]))
         pn.place(mean_t, M + PAD + LW + 8, y + 6, inner - LW - 16, 58)
         y += 70 + 8
         pn.text(M + PAD + LW + 2, y + 6, "e.g. who someone is (a guy or a woman), a nickname, a place, a work word",
@@ -7281,23 +7401,7 @@ class App:
         save_settings(self.cfg)
         self.load_translator()
 
-    # ---- look and updates ----
-    def theme_changed(self, label):
-        """New colours on every window straight away; nothing is made again."""
-        choice = THEME_CHOICES.get(label, "system")
-        if choice == self.cfg.get("theme"):
-            return
-        self.cfg["theme"] = choice
-        save_settings(self.cfg)
-        use_theme(choice)
-        self.theme_seg.set(label)
-        retheme_all(self.root)
-        hist = self.history_win
-        if hist and hist.win.winfo_exists():
-            themed_window(hist.win)
-            hist.text.configure(highlightbackground=UI["border"], highlightcolor=UI["border"],
-                                selectbackground=UI["accent"])
-
+    # ---- updates ----
     def auto_update_changed(self):
         self.cfg["auto_update"] = bool(self.auto_update_var.get())
         save_settings(self.cfg)

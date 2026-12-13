@@ -92,8 +92,6 @@ Settings worth knowing:
   *达芬奇: Da Vinci, my friend, a guy*, and the translator uses that too. Up to 30 words.
 - **Captions in:** the language you want to read. Turn on **Both ways** to translate in both directions.
 - **Background:** fades the box behind the text. Set it to 0 for text with no box.
-- **Colours** (Settings page): *Auto*, *Dark* or *Light*. *Auto* follows Windows' own light or dark
-  setting. Every LiveSubs window changes straight away.
 - **Save each line's sound and text:** off unless you turn it on. Each caption's sound is kept in the
   `training` folder, with what was heard and how it was translated, so the AI can be taught your calls
   later. It records other people's voices, so only use it with their OK. It stays until you delete it
