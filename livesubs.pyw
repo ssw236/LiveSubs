@@ -287,7 +287,7 @@ DEFAULTS = {
     "language": "", "show": "both", "audio_device": "", "app_mode": "all", "apps": [],
     "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
-    "click_through": False, "autostart": True, "pos": None,
+    "click_through": False, "autostart": True, "pos": None, "snip_key": "Ctrl+Alt+T",
     "history": 1, "speakers": True, "layout_v": 3,
     "game_mode": True, "target": "en", "both_ways": False, "save_audio": False,
     "usual_languages": [],  # languages of recent clear lines, so auto-detect knows them from the start
@@ -4320,19 +4320,44 @@ class Overlay:
 # --------------------------------------------------------------------------
 # Screenshot -> translate
 # --------------------------------------------------------------------------
-HOTKEY_LABEL = "Ctrl+Alt+T"       # drag a box (game loses focus briefly, then gets it back)
-HOTKEY_FULL_LABEL = "Ctrl+Alt+Y"  # whole screen, instantly - never leaves the game
+HOTKEY_LABEL = "Ctrl+Alt+T"       # drag a box to translate (changed on the Home page; kept in settings)
 HOTKEY_LOCK_LABEL = "Ctrl+Alt+L"  # lock / unlock the captions
 HOTKEY_HIDE_LABEL = "Ctrl+Alt+H"  # hide / show the captions
 
 
 _HOTKEY_THREAD = [0]  # id of the thread that owns the hotkeys (Windows)
 WM_ESC_HOTKEY = 0x8001  # WM_APP + 1: turn the Esc hotkey on (wParam 1) or off (0)
+WM_SET_KEY = 0x8002     # WM_APP + 2: use another key for dragging a box (wParam = modifiers, lParam = key)
 ESC_ID = 5
+KEY_MODS = {"Ctrl": 0x2, "Alt": 0x1, "Shift": 0x4, "Win": 0x8}
+
+
+def parse_key(label):
+    """'Ctrl+Alt+T' -> (modifiers, virtual key) for Windows, or None if it isn't a key LiveSubs can use."""
+    parts = [x.strip() for x in (label or "").split("+") if x.strip()]
+    if not parts:
+        return None
+    *mods, key = parts
+    if any(m not in KEY_MODS for m in mods) or len(set(mods)) != len(mods):
+        return None
+    k = key.upper()
+    if len(k) == 1 and (k.isascii() and k.isalnum()):
+        vk = ord(k)
+    elif re.fullmatch(r"F([1-9]|1[0-9]|2[0-4])", k):
+        vk = 0x6F + int(k[1:])  # F1 = 0x70
+    else:
+        return None
+    if not mods and not k.startswith("F"):
+        return None  # a letter on its own would stop it being typed anywhere
+    m = 0
+    for x in mods:
+        m |= KEY_MODS[x]
+    return m, vk
 
 
 def start_hotkey(callback):
-    """Global hotkeys that work inside games. Calls callback("region"), callback("full") etc. from a thread."""
+    """Global hotkeys that work inside games. Calls callback("region"), callback("lock") etc. from a thread;
+    callback("key_ok") or callback("key_taken") says whether the drag-a-box key could be used."""
     if sys.platform != "win32":
         return
 
@@ -4342,11 +4367,16 @@ def start_hotkey(callback):
 
         user32 = ctypes.windll.user32
         mods = 0x2 | 0x1 | 0x4000  # MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
-        keys = {1: ("region", "T", HOTKEY_LABEL), 2: ("full", "Y", HOTKEY_FULL_LABEL),
-                3: ("lock", "L", HOTKEY_LOCK_LABEL), 4: ("hide", "H", HOTKEY_HIDE_LABEL)}
+        keys = {3: ("lock", "L", HOTKEY_LOCK_LABEL), 4: ("hide", "H", HOTKEY_HIDE_LABEL)}
         for hid, (_kind, key, label) in keys.items():
             if not user32.RegisterHotKey(None, hid, mods, ord(key)):
                 log(f"Couldn't register {label} (another app is using it).")
+        keys[1] = ("region", None, None)
+        box = parse_key(HOTKEY_LABEL) or parse_key("Ctrl+Alt+T")
+        ok = user32.RegisterHotKey(None, 1, box[0] | 0x4000, box[1])
+        if not ok:
+            log(f"Couldn't register {HOTKEY_LABEL} (another app is using it).")
+        callback("key_ok" if ok else "key_taken")
         _HOTKEY_THREAD[0] = ctypes.windll.kernel32.GetCurrentThreadId()
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -4355,6 +4385,14 @@ def start_hotkey(callback):
                     callback("escape")
                 elif msg.wParam in keys:
                     callback(keys[msg.wParam][0])
+            elif msg.message == WM_SET_KEY:
+                user32.UnregisterHotKey(None, 1)
+                if user32.RegisterHotKey(None, 1, int(msg.wParam) | 0x4000, int(msg.lParam)):
+                    box = (int(msg.wParam), int(msg.lParam))
+                    callback("key_ok")
+                else:  # taken by another app: keep the old one
+                    user32.RegisterHotKey(None, 1, box[0] | 0x4000, box[1])
+                    callback("key_taken")
             elif msg.message == WM_ESC_HOTKEY:
                 if msg.wParam:
                     user32.RegisterHotKey(None, ESC_ID, 0x4000, 0x1B)  # VK_ESCAPE, no modifiers
@@ -4362,6 +4400,17 @@ def start_hotkey(callback):
                     user32.UnregisterHotKey(None, ESC_ID)
 
     threading.Thread(target=run, daemon=True).start()
+
+
+def set_box_hotkey(label):
+    """Asks the hotkey thread to use another key for dragging a box. The answer comes back as
+    "key_ok" or "key_taken". False if it couldn't even be asked."""
+    key = parse_key(label)
+    if sys.platform != "win32" or not _HOTKEY_THREAD[0] or not key:
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.user32.PostThreadMessageW(_HOTKEY_THREAD[0], WM_SET_KEY, key[0], key[1]))
 
 
 def set_escape_hotkey(on):
@@ -4449,10 +4498,10 @@ class Cancelled(Exception):
 
 
 class ScreenJob:
-    """One screenshot being translated. origin = where the image sits on screen; full = whole screen."""
+    """One screenshot being translated. origin = where the image sits on screen."""
 
-    def __init__(self, image, origin, full):
-        self.image, self.origin, self.full = image, origin, full
+    def __init__(self, image, origin):
+        self.image, self.origin = image, origin
         self.cancelled = False
 
     def check(self, *_):
@@ -5062,8 +5111,7 @@ class LensView:
         self.is_open = False
         self.photo = None
         self.english = ""
-        self.full = False
-        self.hint = self.pill = None
+        self.hint = None
         # created once and hidden, so showing it later never takes focus from the game. Not kept above
         # everything: switching to another window (Alt+Tab, the history) puts that window over it.
         w.geometry("1x1+-200+-200")
@@ -5071,29 +5119,25 @@ class LensView:
         set_window_alpha(w, 1.0)
         show_window(w, False)
 
-    def show(self, image, origin, full, hint, english=""):
+    def show(self, image, origin, hint, english=""):
         from PIL import ImageTk
 
         c = self.c
         c.delete("all")
         self.photo = ImageTk.PhotoImage(image)
-        self.english, self.full = english, full
+        self.english = english
         iw, ih = image.size
         x, y = origin
-        if full:
-            b, cw, ch, img_y, gy = 0, iw, ih, 0, y
-            self.strip_y = None
-        else:
-            b = self.BORDER
-            cw, ch = max(iw, 290), ih + self.STRIP  # wide enough for the hint underneath
-            above = y + ih + b + self.STRIP > self.root.winfo_screenheight()  # no room underneath
-            img_y = self.STRIP if above else 0
-            self.strip_y = 0 if above else ih
-            gy = y - b - (self.STRIP if above else 0)
+        b = self.BORDER
+        cw, ch = max(iw, 290), ih + self.STRIP  # wide enough for the hint underneath
+        above = y + ih + b + self.STRIP > self.root.winfo_screenheight()  # no room underneath
+        img_y = self.STRIP if above else 0
+        self.strip_y = 0 if above else ih
+        gy = y - b - (self.STRIP if above else 0)
         c.config(width=cw, height=ch)
         c.create_image(0, img_y, image=self.photo, anchor="nw")
         c.pack_configure(padx=b, pady=b)
-        self.pill = self.hint = None
+        self.hint = None
         self.set_hint(hint)
         self.win.geometry(f"{cw + 2 * b}x{ch + 2 * b}+{x - b}+{gy}")
         if not self.is_open:
@@ -5103,19 +5147,11 @@ class LensView:
 
     def set_hint(self, text):
         c = self.c
-        if self.hint is None:
-            if self.full:  # a small label over the top of the screenshot
-                self.pill = c.create_rectangle(0, 0, 0, 0, fill=PANEL, outline=ACCENT)
-                self.hint = c.create_text(int(c["width"]) // 2, 22, fill="white", font=("Segoe UI", 11, "bold"))
-            else:  # a strip under (or over) the picked box
-                sy = self.strip_y
-                c.create_rectangle(0, sy, int(c["width"]), sy + self.STRIP, fill=PANEL, outline="")
-                self.hint = c.create_text(7, sy + self.STRIP // 2, anchor="w", fill="#cfd6e0",
-                                          font=("Segoe UI", 9))
+        if self.hint is None:  # a strip under (or over) the picked box
+            sy = self.strip_y
+            c.create_rectangle(0, sy, int(c["width"]), sy + self.STRIP, fill=PANEL, outline="")
+            self.hint = c.create_text(7, sy + self.STRIP // 2, anchor="w", fill="#cfd6e0", font=("Segoe UI", 9))
         c.itemconfigure(self.hint, text=text)
-        if self.pill is not None:
-            x1, y1, x2, y2 = c.bbox(self.hint)
-            c.coords(self.pill, x1 - 14, y1 - 6, x2 + 14, y2 + 6)
 
     def copy(self):
         if self.english:
@@ -5511,14 +5547,17 @@ class HistoryWindow:
 
 
 # --------------------------------------------------------------------------
-# Updating by itself: the newest version is fetched in the background and put in place the next time
+# Updating by itself: the newest release is fetched in the background and put in place the next time
 # LiveSubs opens (or straight away, with "Restart to update"). Only the program's own files change:
 # the AI models, settings, chat logs and saved sounds aren't in the download, so they're never touched.
+# Each release on GitHub has update.json (its version, and the size and SHA-256 of LiveSubs.zip),
+# LiveSubs.zip (the program's files) and LiveSubs.exe (to install it). See setup/make_release.py.
 # --------------------------------------------------------------------------
+VERSION = "1.3.0"  # set by the release workflow (.github/workflows/release.yml)
 UPDATE_REPO = "ssw236/LiveSubs"
 UPDATE_DIR = os.path.join(APP_DIR, "update")
-UPDATE_ZIP = f"https://github.com/{UPDATE_REPO}/archive/refs/heads/main.zip"
-UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/commits/main"
+UPDATE_INFO = f"https://github.com/{UPDATE_REPO}/releases/latest/download/update.json"
+UPDATE_ZIP = "https://github.com/" + UPDATE_REPO + "/releases/download/v{version}/LiveSubs.zip"
 
 
 def _update_path(*parts):
@@ -5557,19 +5596,25 @@ def _file_hash(path):
     return h.hexdigest()
 
 
-def newest_version_id(timeout=10):
-    """The id of the newest version on GitHub (its commit)."""
-    req = urllib.request.Request(UPDATE_API, headers={"Accept": "application/vnd.github.sha",
-                                                      "User-Agent": "LiveSubs-updater"})
+def version_tuple(v):
+    """'1.4.0' or 'v1.4.0' -> (1, 4, 0), for comparing versions."""
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3]) or (0,)
+
+
+def newest_release(timeout=10):
+    """What the newest release's update.json says: its version and its LiveSubs.zip's size and SHA-256."""
+    req = urllib.request.Request(UPDATE_INFO, headers={"User-Agent": "LiveSubs-updater"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        sha = r.read(100).decode("ascii", "ignore").strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise RuntimeError("GitHub's answer wasn't a version id")
-    return sha
+        info = json.loads(r.read(100_000).decode("utf-8-sig"))
+    z = info.get("zip") or {}
+    if not re.fullmatch(r"\d+\.\d+\.\d+", str(info.get("version", ""))) \
+            or not re.fullmatch(r"[0-9a-f]{64}", str(z.get("sha256", ""))):
+        raise RuntimeError("the release's update.json wasn't as expected")
+    return info
 
 
 def check_for_update():
-    """Looks for a newer version and, if there is one, downloads the files that changed and keeps them
+    """Looks for a newer release and, if there is one, downloads the files that changed and keeps them
     ready in the update folder. Returns 'up to date', 'ready' or a reason it couldn't check."""
     import hashlib
     import shutil
@@ -5578,33 +5623,35 @@ def check_for_update():
     why = update_blocked()
     if why:
         return why
-    sha = newest_version_id()
-    if _read_json(_update_path("installed.json")).get("sha") == sha:
+    info = newest_release()
+    new = info["version"]
+    if version_tuple(new) <= version_tuple(VERSION):
         return "up to date"
-    if _read_json(_update_path("ready.json")).get("sha") == sha:
+    if _read_json(_update_path("ready.json")).get("version") == new:
         return "ready"
     staged = _update_path("staged")
     shutil.rmtree(staged, ignore_errors=True)
-    for name in ("ready.json",):
-        try:
-            os.remove(_update_path(name))
-        except OSError:
-            pass
+    try:
+        os.remove(_update_path("ready.json"))
+    except OSError:
+        pass
     os.makedirs(UPDATE_DIR, exist_ok=True)
     zpath = _update_path("download.zip")
-    download(UPDATE_ZIP, zpath, lambda s: None, "the update")
+    download(UPDATE_ZIP.format(version=new), zpath, lambda s: None, "the update")
     changed = []
     try:
+        if os.path.getsize(zpath) != int(info["zip"].get("size", -1)) or _file_hash(zpath) != info["zip"]["sha256"]:
+            raise RuntimeError("the download didn't match the release - it'll be tried again later")
         with zipfile.ZipFile(zpath) as z:
-            for info in z.infolist():
-                name = info.filename.replace("\\", "/")
-                if info.is_dir() or "/" not in name:
+            for item in z.infolist():
+                name = item.filename.replace("\\", "/")
+                if item.is_dir() or "/" not in name:
                     continue
-                rel = name.split("/", 1)[1]  # inside "LiveSubs-main/"
+                rel = name.split("/", 1)[1]  # inside "LiveSubs/"
                 parts = rel.split("/")
                 if not rel or rel.startswith("/") or ".." in parts or ":" in rel:
                     continue  # never anything outside the LiveSubs folder
-                data = z.read(info)
+                data = z.read(item)
                 mine = os.path.join(APP_DIR, *parts)
                 if os.path.isfile(mine) and _file_hash(mine) == hashlib.sha256(data).hexdigest():
                     continue
@@ -5619,12 +5666,13 @@ def check_for_update():
         except OSError:
             pass
     if not changed:  # the files are already the newest ones
-        _write_json(_update_path("installed.json"), {"sha": sha})
         shutil.rmtree(staged, ignore_errors=True)
         return "up to date"
-    _write_json(_update_path("ready.json"), {"sha": sha, "files": changed, "setup": "requirements.txt" in changed,
+    _write_json(_update_path("ready.json"), {"version": new, "files": changed,
+                                             "setup": "requirements.txt" in changed,
                                              "when": time.strftime("%Y-%m-%d %H:%M")})
-    log(f"Updater: {len(changed)} changed file(s) downloaded ({', '.join(changed[:6])}); used next time LiveSubs opens")
+    log(f"Updater: version {new}: {len(changed)} changed file(s) downloaded ({', '.join(changed[:6])}); "
+        "used next time LiveSubs opens")
     return "ready"
 
 
@@ -5658,7 +5706,6 @@ def apply_update():
                 pass
     if failed:  # tried again next time
         return ""
-    _write_json(_update_path("installed.json"), {"sha": ready["sha"]})
     try:
         os.remove(_update_path("ready.json"))
     except OSError:
@@ -6577,6 +6624,10 @@ class App:
             self.root.after(3000, self.check_updates_now)  # once the window is up
         self.load_asr()
         self.load_translator()
+        global HOTKEY_LABEL
+        if parse_key(self.cfg.get("snip_key")):
+            HOTKEY_LABEL = self.cfg["snip_key"]
+        self.key_btn.config(text=HOTKEY_LABEL)
         start_hotkey(lambda kind: self.q.put(("screenshot", kind)))
         self.apply_game_mode()
         self.root.after(50, self.poll)
@@ -6786,8 +6837,11 @@ class App:
         self._sync_words_label()
 
         pg.group("Tools")
-        pg.button("Translate part of the screen", "Pick a box and read it in your language", "Translate",
-                  self.start_snip, keys=HOTKEY_LABEL, ic=("", "pink"))
+        x0, y, h = pg.label("Translate part of the screen", "Drag a box around text  ·  click the key to change it",
+                            ctrl=248, ic=("", "pink"))
+        self.key_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34, HOTKEY_LABEL, self.pick_box_key,
+                                  font=("Segoe UI Semibold", 9))
+        PillButton(pn, x0 + 128, y + (h - 34) / 2, 120, 34, "Translate", self.start_snip)
         pg.button("History and chat log", "Everything said, with the translations", "Open", self.open_history,
                   ic=("", "green"))
         pg.end()
@@ -6817,14 +6871,16 @@ class App:
         self.hide_en_var = tk.BooleanVar(value=c["hide_english"])
         pg.toggle(self.hide_en_var, lambda: self.look_changed("hide_english", self.hide_en_var.get()),
                   "Hide lines that don't need translating", ic=("", "slate"))
-        self.click_var = tk.BooleanVar(value=c["click_through"])
-        pg.toggle(self.click_var, lambda: self.set_locked(self.click_var.get()), "Lock captions in place",
-                  f"Clicks go through to what's behind  ·  {HOTKEY_LOCK_LABEL}", ic=("", "red"))
+        x0, y, h = pg.label("Lock captions", f"Locked: clicks go through to what's behind  ·  {HOTKEY_LOCK_LABEL}",
+                            ctrl=120, ic=("", "red"))
+        self.lock_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34,
+                                   "Unlock" if c["click_through"] else "Lock",
+                                   lambda: self.set_locked(not self.cfg["click_through"]))
         self.overlay.on_lock = self.set_locked
-        x0, y, h = pg.label("Caption box", f"Drag it to move it  ·  {HOTKEY_HIDE_LABEL} hides it", ctrl=228,
-                            ic=("", "indigo"))
-        self.vis_btn = PillButton(pn, x0, y + (h - 34) / 2, 110, 34, "Hide box", self.toggle_visible)
-        PillButton(pn, x0 + 118, y + (h - 34) / 2, 110, 34, "Reset place", self.overlay.reset_position)
+        x0, y, h = pg.label("Captions on screen",
+                            f"Drag them to move them  ·  {HOTKEY_HIDE_LABEL} hides or shows them", ctrl=248, ic=("", "indigo"))
+        self.vis_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34, "Hide captions", self.toggle_visible)
+        PillButton(pn, x0 + 128, y + (h - 34) / 2, 120, 34, "Reset place", self.overlay.reset_position)
         pg.end()
 
         # Sound
@@ -6876,7 +6932,7 @@ class App:
         pg.toggle(self.auto_update_var, self.auto_update_changed, "Update by itself when LiveSubs opens",
                   ic=("", "blue"))
         self.update_var = tk.StringVar(value=getattr(self, "_update_text", ""))
-        self.update_btn = pg.button("Version", None, "Check now", self.check_updates_now, w=150,
+        self.update_btn = pg.button(f"Version {VERSION}", None, "Check now", self.check_updates_now, w=150,
                                     note_var=self.update_var, ic=("", "slate"))
         pg.end()
 
@@ -7013,16 +7069,13 @@ class App:
             self.history_win = HistoryWindow(self.root, self.history, self.cfg,
                                              ICON_PATH if os.path.exists(ICON_PATH) else None)
 
-    def _translate_image(self, image, origin, full):
+    def _translate_image(self, image, origin):
         """Reads the text in the screenshot, translates it and shows the screenshot again with the English
         painted over the original text. A picked box shows straight away and fills in when ready."""
-        job = ScreenJob(image, origin, full)
+        job = ScreenJob(image, origin)
         self.shot_job = job
-        if full:
-            self.toast.show(f"Reading the screen...   ({HOTKEY_FULL_LABEL} again to cancel)")
-        else:
-            self.lens.show(image, origin, False, "Translating...   (click or Esc to cancel)")
-            set_escape_hotkey(True)
+        self.lens.show(image, origin, "Translating...   (click or Esc to cancel)")
+        set_escape_hotkey(True)
 
         def work():
             try:
@@ -7067,12 +7120,7 @@ class App:
         english = "\n".join(b["eng"] for b in done)
         self.history.screenshot("\n".join(b["text"] for b in done), english)
         self.toast.hide()
-        if job.full:
-            hint = (f"{len(done)} translated  ·  click, Esc or {HOTKEY_FULL_LABEL} to close  ·  "
-                    "right-click to copy the translation")
-        else:
-            hint = "Click or Esc to close  ·  right-click copies"
-        self.lens.show(picture, job.origin, job.full, hint, english)
+        self.lens.show(picture, job.origin, "Click or Esc to close  ·  right-click copies", english)
         set_escape_hotkey(True)
 
     def _lens_closed(self):
@@ -7108,21 +7156,6 @@ class App:
         put_back_on_screen(getattr(self, "_hidden_for_shot", []))
         self._hidden_for_shot = []
 
-    def start_full_shot(self):
-        """Whole screen, no dragging and no focus change - safe mid-game."""
-        if getattr(self, "_snipping", False):
-            return
-        try:
-            self._hide_for_shot()
-            image = grab_screen()
-        except Exception as e:
-            log(traceback.format_exc())
-            self.set_status(f"Screenshot failed: {e}", "#d9534f")
-            return
-        finally:
-            self._show_after_shot()
-        self._translate_image(image, (0, 0), True)
-
     def start_snip(self):
         if getattr(self, "_snipping", False):
             return
@@ -7138,7 +7171,7 @@ class App:
             self.root.after(30, lambda: give_focus_back(game))
             if args:
                 image, box = args
-                self._translate_image(image, box[:2], False)
+                self._translate_image(image, box[:2])
 
         try:
             snip = Snipper(self.root, finish)
@@ -7431,8 +7464,9 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def update_checked(self, result):
+        new = _read_json(_update_path("ready.json")).get("version")
         texts = {"up to date": "You're up to date.",
-                 "ready": "A new version is ready.",
+                 "ready": f"Version {new} is ready." if new else "A new version is ready.",
                  "offline": "Couldn't check right now.",
                  "This folder is kept up to date with git": "Updated with git here."}
         text = texts.get(result, result)
@@ -7440,7 +7474,7 @@ class App:
         self.update_var.set(text)
         if result == "ready":
             self.update_btn.config(text="Restart to update", state="normal")
-            self.toast.show("A new version of LiveSubs is ready. It's used next time LiveSubs opens.")
+            self.toast.show(f"LiveSubs {new or 'update'} is ready. It's used next time LiveSubs opens.")
         else:
             self.update_btn.config(text="Check now", state="disabled" if update_blocked() else "normal")
 
@@ -7545,7 +7579,7 @@ class App:
     def set_locked(self, locked):
         """Locked = can't be dragged or resized, and clicks go straight through to the game."""
         self.cfg["click_through"] = bool(locked)
-        self.click_var.set(bool(locked))
+        self.lock_btn.config(text="Unlock" if locked else "Lock")
         save_settings(self.cfg)
         self.overlay.apply()
         self.overlay.flash(f"Captions locked  ·  {HOTKEY_LOCK_LABEL} to unlock" if locked
@@ -7554,7 +7588,59 @@ class App:
     def toggle_visible(self):
         show = self.overlay.user_hidden
         self.overlay.set_visible(show)
-        self.vis_btn.config(text="Hide box" if show else "Show box")
+        self.vis_btn.config(text="Hide captions" if show else "Show captions")
+
+    # ---- the drag-a-box key ----
+    def pick_box_key(self):
+        """The key button waits for the new keys; Esc or a click elsewhere leaves it as it was."""
+        if getattr(self, "_key_wait", None):
+            return self._end_key_wait()
+        self.key_btn.config(text="Press keys...")
+        self._key_wait = self.root.bind("<KeyPress>", self._key_pressed, add="+")
+        self._key_click = self.root.bind("<Button-1>", lambda e: self.root.after(1, self._end_key_wait), add="+")
+        self.root.focus_force()
+
+    def _end_key_wait(self, label=None):
+        if getattr(self, "_key_wait", None):
+            self.root.unbind("<KeyPress>", self._key_wait)
+            self.root.unbind("<Button-1>", self._key_click)
+            self._key_wait = None
+        self.key_btn.config(text=label or HOTKEY_LABEL)
+
+    def _key_pressed(self, e):
+        name = e.keysym
+        if name == "Escape":
+            return self._end_key_wait()
+        if name.split("_")[0] in ("Control", "Alt", "Shift", "Win", "Super", "Meta", "Caps"):
+            return  # still holding the keys that go with it
+        mods = [m for m, bit in (("Ctrl", 0x4), ("Alt", 0x20000), ("Shift", 0x1)) if e.state & bit]
+        key = name.upper() if len(name) == 1 else name
+        label = "+".join(mods + [key])
+        if label in (HOTKEY_LOCK_LABEL, HOTKEY_HIDE_LABEL):
+            self.toast.show(f"{label} already locks or hides the captions - pick another", 4, "#ff8f8f")
+            return
+        if not parse_key(label):
+            self.toast.show("Use Ctrl, Alt or Shift with a letter or number, or an F key", 4, "#ff8f8f")
+            return
+        self._end_key_wait(label)
+        self._key_asked = label
+        if not set_box_hotkey(label):
+            self.box_key_answer(True)  # no hotkeys here (not Windows): just keep it
+
+    def box_key_answer(self, ok):
+        """The hotkey thread's answer: the new key works, or another app already uses it."""
+        global HOTKEY_LABEL
+        asked = getattr(self, "_key_asked", None)
+        self._key_asked = None
+        if ok and asked:
+            HOTKEY_LABEL = asked
+            self.cfg["snip_key"] = asked
+            save_settings(self.cfg)
+            self.toast.show(f"{asked} now translates part of the screen", 3)
+        elif not ok:
+            self.toast.show(f"{asked or HOTKEY_LABEL} is used by another app - click the key on the Home page "
+                            "to pick another", 6, "#ff8f8f")
+        self.key_btn.config(text=HOTKEY_LABEL)
 
     def ready_status(self):
         if not self.asr:
@@ -7629,21 +7715,20 @@ class App:
                 elif kind == "dropped":
                     self.overlay.dropped(msg[1])
                 elif kind == "screenshot":
-                    if msg[1] in ("full", "region", "escape"):
+                    if msg[1] in ("region", "escape"):
                         # the same hotkey (or Esc) closes a translated screenshot, or cancels one in progress
                         if not self.close_screen_translation() and msg[1] != "escape":
-                            self.start_full_shot() if msg[1] == "full" else self.start_snip()
+                            self.start_snip()
+                    elif msg[1] in ("key_ok", "key_taken"):
+                        self.box_key_answer(msg[1] == "key_ok")
                     elif msg[1] == "lock":
                         self.set_locked(not self.cfg["click_through"])
                     elif msg[1] == "hide":
                         self.toggle_visible()
                 elif kind == "screen_status":
                     job, text = msg[1:]
-                    if job is self.shot_job:
-                        if job.full:
-                            self.toast.show(f"{text}   ({HOTKEY_FULL_LABEL} again to cancel)")
-                        elif self.lens.is_open:
-                            self.lens.set_hint(text)
+                    if job is self.shot_job and self.lens.is_open:
+                        self.lens.set_hint(text)
                 elif kind == "screen_result":
                     self.show_screen_result(*msg[1:])
                 elif kind == "error":
@@ -7751,7 +7836,7 @@ def prepare():
         draw.text((40, 30), "开始游戏", font=paint_font(44, "开始游戏"), fill="white")
         draw.text((40, 105), "设置", font=paint_font(44, "设置"), fill=(255, 210, 90))
         t0 = time.monotonic()
-        blocks = read_screenshot(ScreenJob(img, (0, 0), True), cfg, say)
+        blocks = read_screenshot(ScreenJob(img, (0, 0)), cfg, say)
         paint_translation(img, blocks)
         found = ", ".join(f"{b['text']} -> {b.get('eng') or '(kept)'}" for b in blocks) or "no text"
         say(f"Screenshot test: {found}  ({time.monotonic() - t0:.1f} s)")

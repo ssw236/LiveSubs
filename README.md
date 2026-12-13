@@ -1,6 +1,6 @@
 # LiveSubs
 
-Live subtitles and translation for anything your PC plays: voice calls, streams, videos.
+Live subtitles and translation for anything your PC plays: voice calls, streams and videos.
 Everything runs on your own PC. Nothing you hear is sent to an online service.
 
 ![The caption box showing a Mandarin line and its English translation, one colour per speaker](images/captions.png)
@@ -9,109 +9,97 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 
 ## What it does
 
-- **Live captions over any app.** A small box shows what was said and its translation. It stays on top of
-  whatever you're watching without stealing focus.
-- **Translation that reads naturally.** It translates for meaning, so slang, tone and swearing carry over
-  instead of coming out word for word.
-- **Mixed languages.** It's made for people who switch languages mid-sentence, e.g. Mandarin with English or
-  Japanese with English. It understands Mandarin, Cantonese, Japanese, Korean, English and many more.
-- **Captions in your language.** English by default, or Chinese, Korean, Japanese, Spanish, French and
-  others. *Both ways* translates in both directions at once, e.g. English speech into Chinese and Chinese
-  speech into English.
-- **Speaker colours.** Different voices get their own colour and number.
-- **Choose what it listens to.** Everything, everything except some apps (e.g. Spotify), or only the apps
-  you pick (e.g. only Discord).
-- **Translate text on screen.** Press a hotkey and the translation is painted over the foreign text, right
-  where it was. It works on menus, chat, signs and video subtitles.
-- **History.** A searchable log of every translated line.
+- **Live captions over any app.** A small box shows what was said and its translation, on top of whatever
+  you're watching, without taking the keyboard away from it.
+- **Translation that reads naturally.** It translates the meaning, so slang, tone and swearing come through
+  instead of word for word.
+- **Mixed languages.** Made for people who switch languages mid-sentence, like Mandarin with English. It
+  understands Mandarin, Cantonese, Japanese, Korean, English and many more.
+- **Captions in your language.** English, Chinese, Korean, Japanese, Spanish, French and others.
+  **Both ways** translates in both directions at once.
+- **Speaker colours.** Each voice gets its own colour and number.
+- **Pick what it listens to.** Every app, every app except some (like Spotify), or only the ones you choose
+  (like Discord).
+- **Translate text on screen.** Drag a box around any text and the translation is painted over it.
+- **History.** A searchable log of every line.
 
-## Requirements
+## What you need
 
 - Windows 10 (version 2004 or newer) or Windows 11
-- A graphics card with 8 GB or more of video memory. NVIDIA cards work best; others may work.
+- A graphics card with 8 GB or more of video memory. NVIDIA cards work best.
 - About 14 GB of free disk space (7 GB on graphics cards with 12 GB or less, which get smaller AI models)
 
 ## Install
 
-1. Download **[LiveSubs.exe](https://github.com/ssw236/LiveSubs/raw/main/LiveSubs.exe)** and run it.
-2. Press Enter to use the folder it suggests, or type a different one. It downloads LiveSubs and sets
-   everything up, including Python if you don't have it, and downloads the AI models that suit your
-   graphics card. If it's interrupted, run it again and it continues where it stopped.
-3. Open **LiveSubs** from the Desktop shortcut. Once it's set up, running LiveSubs.exe again simply opens
-   LiveSubs too.
+1. Download **[LiveSubs.exe](https://github.com/ssw236/LiveSubs/releases/latest/download/LiveSubs.exe)**
+   from the [newest release](https://github.com/ssw236/LiveSubs/releases/latest) and run it.
+2. Press Enter to use the folder it suggests, or type another one. It sets everything up, including Python
+   if you don't have it, and downloads the AI models that suit your graphics card. If it stops part way,
+   run it again and it carries on.
+3. Open **LiveSubs** from the shortcut on your Desktop.
 
-LiveSubs.exe is new and isn't signed, so Windows may show a "Windows protected your PC" box. Click
-**More info**, then **Run anyway**.
+Windows may say "Windows protected your PC", because LiveSubs.exe isn't signed. Click **More info**, then
+**Run anyway**.
 
-## Update
+## Updates
 
-LiveSubs updates by itself. Each time it opens, it checks for a newer version and downloads it in the
-background. The next time you open LiveSubs, the new version is put in place before anything loads. To
-switch straight away, click **Restart to update** in the **Updates** box. Only the program's own files are
-replaced: your AI models, settings, chat logs and saved sounds stay exactly as they are. You can turn this
-off with **Update by itself when LiveSubs opens**.
+LiveSubs updates by itself. When it opens, it looks for a newer release and downloads it in the
+background, ready for the next time you open it. To switch straight away, click **Restart to update** on
+the **Settings** page. Your AI models, settings and chat logs are never touched. Each release's changes
+are listed on the [releases page](https://github.com/ssw236/LiveSubs/releases).
 
-You can also update by hand: double-click **Update LiveSubs.bat** in your LiveSubs folder, then close
-LiveSubs and open it again.
-
-If your folder has no *Update LiveSubs.bat* (it was added later), download **LiveSubs.exe**, put it in your
-LiveSubs folder and run it there. It updates that folder and keeps your models, settings and chat logs.
+You can turn this off on the **Settings** page, and update by hand with **Update LiveSubs.bat** in your
+LiveSubs folder.
 
 ## Using it
 
 ![The LiveSubs window, on its Home page](images/control-panel.png)
 
-The pages down the left side hold the settings: **Home** for this call (languages, topic, custom words) and
-the tools, then **Captions**, **Sound**, **AI** and **Settings**. **Start subtitles** is always at the bottom left.
+The pages down the left side hold everything: **Home** for this call and the tools, then **Captions**,
+**Sound**, **AI** and **Settings**. **Start subtitles** is at the bottom left.
 
-Subtitles start by themselves when the app opens. Drag the caption box to move it, scroll on it to resize
-the text, and right-click it for options. The box shows the newest line, stays up just long enough to read
-it, and goes away until someone speaks again. If they carry on talking, that line stays up with their new
-words under it. To keep earlier lines on screen too, raise **Lines on screen**.
-Only one LiveSubs runs at a time: if it's already open, opening it again just brings its window back up.
+Subtitles start when LiveSubs opens. Drag the caption box to move it, scroll on it to change the text size,
+and right-click it for more. It shows the newest line long enough to read, then goes away until someone
+speaks again. To keep earlier lines on screen, raise **Lines on screen** on the **Captions** page.
 
-| Keys | Action |
+| Keys | What they do |
 | --- | --- |
-| `Ctrl+Alt+Y` | Translate the whole screen |
-| `Ctrl+Alt+T` | Drag a box around text to translate |
-| `Ctrl+Alt+L` | Lock / unlock the captions (locked = clicks pass through) |
-| `Ctrl+Alt+H` | Hide / show the captions |
+| `Ctrl+Alt+T` | Drag a box around text to translate it. Click the key on the **Home** page to change it. |
+| `Ctrl+Alt+L` | Lock or unlock the captions. Locked captions let clicks go through to what's behind. |
+| `Ctrl+Alt+H` | Hide or show the captions |
 
-A translated screenshot appears where it was taken. Click it or press `Esc` to close it, and right-click
-it to copy the translation. LiveSubs takes its own windows off the screen while the screenshot is made, so
-you can translate what's behind them. Switching to another window puts that window over the translation.
-While you use a LiveSubs window, such as History, the captions go behind it.
+**Lock** and **Hide captions** are buttons on the **Captions** page too.
+
+A translated box appears right where the text was. Click it or press `Esc` to close it, and right-click it
+to copy the translation.
 
 Settings worth knowing:
 
-- **Spoken language:** *Auto-detect* learns which languages it's hearing. If you know them, pick them, e.g.
-  *Chinese (Mandarin) + English*, and speech is only ever written as those.
-- **Topic:** say what you're listening to, e.g. *"Weekly call with friends, Mandarin and English"*.
-- **Custom words:** click **Edit list...** to keep a list of names and terms that come up, e.g. *Mei*, *Jun*
-  or *Da'an Park*, so they're heard right. Next to each one you can say what it means or who it is, e.g.
-  *达芬奇: Da Vinci, my friend, a guy*, and the translator uses that too. Up to 30 words.
-- **Captions in:** the language you want to read. Turn on **Both ways** to translate in both directions.
+- **Spoken language:** *Auto-detect* works out which languages it's hearing. If you know them, pick them,
+  like *Chinese (Mandarin) + English*.
+- **Topic:** say what you're listening to, like *"Weekly call with friends, Mandarin and English"*.
+- **Custom words:** names and words that come up, like *Mei* or *Da'an Park*, so they're heard right. You can
+  add what each one means or who it is, and the translator uses that too.
 - **Background:** fades the box behind the text. Set it to 0 for text with no box.
-- **Save each line's sound and text:** off unless you turn it on. Each caption's sound is kept in the
-  `training` folder, with what was heard and how it was translated, so the AI can be taught your calls
-  later. It records other people's voices, so only use it with their OK. It stays until you delete it
-  (about 115 MB per hour of talking).
+- **Save each line's sound and text** (Settings page): off unless you turn it on. It keeps each line's sound
+  in the `training` folder so the AI can be taught your calls later. It records other people's voices, so
+  only use it with their OK.
 
-If an app runs fullscreen, set it to **Windowed Fullscreen** (borderless). Exclusive fullscreen doesn't let
-any window appear on top.
+If an app runs fullscreen, set it to **Windowed Fullscreen** (borderless), or the captions can't show on
+top of it.
 
 ## History
 
 ![The history window listing each line with its speaker, language and translation](images/history.png)
 
-**History and chat log** (Home page) shows every translated line and screenshot. Search it, or **Export** it to a text
-file. Only the last 2 sessions are kept; older chat logs delete themselves.
+**History and chat log** on the **Home** page shows every line and translated box. Search it, or
+**Export** it to a text file. The last 2 sessions are kept.
 
 ## Your files
 
-Everything stays in the LiveSubs folder: the AI models (`models/`), your settings (`settings.json`), your
-chat logs (`history/`), saved sounds if you turned that on (`training/`), a downloaded update waiting to
-be put in place (`update/`) and logs for troubleshooting (`*.log`).
+Everything stays in the LiveSubs folder: the AI models (`models/`), your settings (`settings.json`), chat
+logs (`history/`), saved sounds if you turned that on (`training/`), a downloaded update (`update/`) and
+logs for troubleshooting (`*.log`).
 
 ## Built with
 
@@ -120,15 +108,14 @@ Speech is heard by [SenseVoice](https://github.com/FunAudioLLM/SenseVoice),
 [ReazonSpeech](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) (Japanese), run by
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), or by
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper). [Silero VAD](https://github.com/snakers4/silero-vad)
-spots when someone is talking and [3D-Speaker](https://github.com/modelscope/3D-Speaker) tells voices apart.
-Translation is
-[Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF) on [llama.cpp](https://github.com/ggml-org/llama.cpp).
-Text on screen is read by [RapidOCR](https://github.com/RapidAI/RapidOCR) with
-[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) models, or
-[Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF). Audio capture uses
+hears when someone is talking and [3D-Speaker](https://github.com/modelscope/3D-Speaker) tells voices apart.
+Translation is [Qwen3](https://huggingface.co/Qwen/Qwen3-14B-GGUF) on
+[llama.cpp](https://github.com/ggml-org/llama.cpp). Text on screen is read by
+[RapidOCR](https://github.com/RapidAI/RapidOCR) with [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)
+models, or [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF). Sound is captured with
 [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch) and [pycaw](https://github.com/AndreMiras/pycaw).
 
-The AI models are downloaded from their publishers and each one has its own license.
+The AI models are downloaded from their publishers, and each has its own license.
 
 ## License
 

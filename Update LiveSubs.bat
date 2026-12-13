@@ -12,10 +12,10 @@ if errorlevel 1 goto :fail
 
 :run
 set "APP=%~f2"
-set "URL=https://github.com/ssw236/LiveSubs/archive/refs/heads/main.zip"
+set "URL=https://github.com/ssw236/LiveSubs/releases/latest/download/LiveSubs.zip"
 set "ZIP=%TEMP%\livesubs-update.zip"
 set "NEW=%TEMP%\livesubs-update-files"
-set "SRC=%NEW%\LiveSubs-main"
+set "SRC=%NEW%\LiveSubs"
 echo.
 echo  ===== LiveSubs update =====
 echo.

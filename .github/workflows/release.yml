@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  # Every push to main runs the checks. A release (a new version number, its tag, the files and the
+  # notes) is made only when asked: with the Run workflow button on GitHub, or a pushed commit whose
+  # message starts with "release:". setup/make_release.py says how the version number goes up.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Pushing the new version number and tag, and creating the release, need write access.
+permissions:
+  contents: write
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  # No release unless the program compiles, the installer builds and the release files can be made.
+  checks:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: The program compiles
+        run: python -m py_compile livesubs.pyw setup/make_release.py
+      - name: The installer builds
+        shell: cmd
+        run: call setup\build.bat
+      - name: The release files can be made
+        run: python setup/make_release.py files 0.0.0 "$env:RUNNER_TEMP/check"
+
+  release:
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release:')
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # every commit and tag, to work out the version and the notes
+      - name: Work out the version
+        id: version
+        run: |
+          $next = python setup/make_release.py next
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (git tag --list "v$next") { throw "v$next has already been released" }
+          "next=$next" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Releasing v$next"
+      - name: Write the version into the program
+        run: python setup/make_release.py stamp ${{ steps.version.outputs.next }}
+      - name: Build LiveSubs.exe
+        shell: cmd
+        run: call setup\build.bat
+      - name: Make the release files
+        run: python setup/make_release.py files ${{ steps.version.outputs.next }} dist
+      - name: Write the release notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python setup/make_release.py notes ${{ steps.version.outputs.next }} dist
+      - name: Push the new version and its tag
+        env:
+          TAG: v${{ steps.version.outputs.next }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add livesubs.pyw setup/LiveSubsSetup.cs
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { git commit -m "chore: bump version to $env:TAG" }
+          git tag $env:TAG
+          git push origin "HEAD:refs/heads/main" "refs/tags/$env:TAG"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ steps.version.outputs.next }}
+          name: v${{ steps.version.outputs.next }}
+          body_path: dist/notes.md
+          files: |
+            dist/update.json
+            dist/LiveSubs.exe
+            dist/LiveSubs.zip

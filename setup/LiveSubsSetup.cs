@@ -24,11 +24,12 @@ using System.Threading;
 [assembly: AssemblyTitle("LiveSubs setup")]
 [assembly: AssemblyProduct("LiveSubs")]
 [assembly: AssemblyDescription("Downloads and sets up LiveSubs")]
-[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 static class LiveSubsSetup
 {
-    const string Url = "https://github.com/ssw236/LiveSubs/archive/refs/heads/main.zip";
+    // the newest release (made by .github/workflows/release.yml)
+    const string Url = "https://github.com/ssw236/LiveSubs/releases/latest/download/LiveSubs.zip";
     const long NeededBytes = 15L * 1024 * 1024 * 1024;  // the AI models are about 14 GB
 
     // Python's official installer. 3.12.10 is the last Python 3.12 release with a Windows installer.
@@ -310,7 +311,7 @@ static class LiveSubsSetup
             {
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
-                    // everything is inside one top folder ("LiveSubs-main/"): leave that off
+                    // everything is inside one top folder ("LiveSubs/"): leave that off
                     int slash = entry.FullName.IndexOf('/');
                     string rel = slash < 0 ? "" : entry.FullName.Substring(slash + 1);
                     if (rel.Length == 0 || rel.EndsWith("/")) continue;

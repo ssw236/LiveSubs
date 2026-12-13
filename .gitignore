@@ -21,3 +21,7 @@ training/
 
 # Updates waiting to be put in place
 update/
+
+# Built for each release (setup/build.bat); downloaded from the releases page
+/LiveSubs.exe
+dist/
