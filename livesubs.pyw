@@ -53,12 +53,12 @@ import numpy as np  # noqa: E402
 from scipy.signal import resample_poly  # noqa: E402
 
 WHISPER_SR = 16000
-BG = "#101010"
-TEXT_KEY = "#0f0f0f"  # text-layer background that Windows makes see-through (close to BG so letter edges blend in)
+BG = "#10152b"
+TEXT_KEY = "#10152a"  # text-layer background that Windows makes see-through (close to BG so letter edges blend in)
 DEFAULT_AUDIO = "Default speakers"
 
 ENGINES = {
-    "Best accuracy: Qwen3-ASR + SenseVoice (mixed languages, noise)": "qwen3",
+    "Best accuracy · Qwen3-ASR + SenseVoice": "qwen3",
     "Fastest: SenseVoice only": "sensevoice",
     "Whisper large-v3 (all languages)": "whisper-large-v3",
     "Whisper medium (all languages)": "whisper-medium",
@@ -283,9 +283,9 @@ NOISE_WORDS = {"thank you.", "you", "bye.", "yeah", "oh", "哦", "네"}
 
 DEFAULTS = {
     "engine": "qwen3", "device": "auto", "translator": "qwen3-14b", "vram_gb": 0,
-    "topic": "", "words": "", "word_list": None, "auto_update": True, "hide_english": False, "asr_v": 2,
+    "topic": "", "words": "", "word_list": None, "paste_target": None, "auto_update": True, "hide_english": False, "asr_v": 2,
     "language": "", "show": "both", "audio_device": "", "app_mode": "all", "apps": [],
-    "font": 20, "opacity": 0.75, "width": 0.5, "hold": 7.0,
+    "font": 20, "opacity": 0.55, "width": 0.5, "hold": 7.0,
     "threshold": 0.008, "silence": 0.6, "max_seg": 8.0,
     "click_through": False, "autostart": True, "pos": None, "snip_key": "Ctrl+Alt+T",
     "history": 1, "speakers": True, "layout_v": 3,
@@ -1278,8 +1278,7 @@ class AppMixCapture:
         self.mode = mode
         self.apps = {_app_key(a) for a in apps}
         if mode == "include" and not self.apps:
-            raise RuntimeError("No apps chosen - on the Sound page, click 'Choose...' and turn on the ones "
-                               "to listen to.")
+            raise RuntimeError("No apps chosen. Open Home and select Choose apps.")
         listed = ", ".join(sorted(self.apps)) or "nothing"
         self.name = f"only {listed}" if mode == "include" else f"all apps except {listed}"
         self.sr = APP_SR
@@ -3816,14 +3815,18 @@ def game_safe(win, click_through=False, on_top=True):
         log("Window setup failed:", e)
 
 
-def set_window_alpha(win, alpha):
+def set_window_alpha(win, alpha, transparent=None):
     """How solid a window is (0-1). On Windows this must follow game_safe(): a window made layered isn't
     drawn reliably until its layered attributes are set."""
     if sys.platform != "win32":
         win.attributes("-alpha", alpha)
         return
     try:
-        _user32().SetLayeredWindowAttributes(_hwnd(win), 0, max(0, min(255, round(alpha * 255))), 0x2)  # LWA_ALPHA
+        key, flags = 0, 0x2  # LWA_ALPHA
+        if transparent:
+            r, g, b = _rgb(transparent)
+            key, flags = r | (g << 8) | (b << 16), flags | 0x1  # LWA_COLORKEY
+        _user32().SetLayeredWindowAttributes(_hwnd(win), key, max(0, min(255, round(alpha * 255))), flags)
     except Exception as e:
         log("Window transparency failed:", e)
 
@@ -3921,7 +3924,10 @@ class Overlay:
         #   win  - the text, always fully solid; its own background colour is made see-through
         self.back = b = tk.Toplevel(root)
         b.overrideredirect(True)
-        b.configure(bg=BG)
+        b.configure(bg=TEXT_KEY)
+        self.plate = tk.Label(b, bg=TEXT_KEY, bd=0, highlightthickness=0, padx=0, pady=0)
+        self.plate.place(x=0, y=0, relwidth=1, relheight=1)
+        self.plate_size = None
         self.win = w = tk.Toplevel(root)
         w.overrideredirect(True)
         self.text_bg = BG
@@ -3933,7 +3939,9 @@ class Overlay:
                 log("See-through text layer unavailable:", e)
         w.configure(bg=self.text_bg)
         self.body = tk.Frame(w, bg=self.text_bg)
-        self.body.pack(fill="both", padx=12, pady=(4, 6))
+        self.dpi = max(1, w.winfo_fpixels("1i") / 96)
+        self.inset = round(20 * self.dpi)
+        self.body.pack(fill="both", padx=self.inset, pady=round(12 * self.dpi))
         self.shown = None  # are the layers on screen right now
 
         self.faded = self.user_hidden = False
@@ -3952,7 +3960,7 @@ class Overlay:
         self.menu.add_command(label="Reset position", command=self.reset_position)
         self.on_lock = lambda locked: None  # set by the App
         self._bind(w)
-        self._bind(b)  # clicks on the box (between the letters) land on the back layer
+        self._bind(b)  # clicks between the letters land on the back layer
 
         self.apply()
         self.status("Starting...")
@@ -3987,7 +3995,7 @@ class Overlay:
 
     def _font(self, lang, big, scale=1.0):
         size = max(10, int(self.cfg["font"] * scale))
-        family = SCRIPT_FONTS.get(lang, "Segoe UI")
+        family = SCRIPT_FONTS.get(lang, "Calibri")
         return (family, size, "bold") if big else (family, max(9, int(size * 0.72)))
 
     def _update_layers(self):
@@ -3998,7 +4006,7 @@ class Overlay:
         locked = self.cfg["click_through"]
         game_safe(self.back, click_through=locked)
         game_safe(self.win, click_through=locked)  # its see-through text background is set by Tk
-        set_window_alpha(self.back, opacity)
+        set_window_alpha(self.back, opacity, TEXT_KEY)
         show_window(self.back, visible and opacity > 0.02)
         show_window(self.win, visible)
         if visible and not self.shown:
@@ -4025,31 +4033,48 @@ class Overlay:
         geometry = f"{w}x{h}+{self.cx - w // 2}+{self.bottom - h}"
         self.win.geometry(geometry)
         self.back.geometry(geometry)
+        if self.plate_size != (w, h):
+            from PIL import ImageTk
+
+            # Only the plate fades. The text and speaker badges stay at full opacity.
+            image = rounded_image(w, h, round(18 * self.dpi), BG, "#626d96", max(1, round(self.dpi)),
+                                  ("#111a35", "#201b3a"))
+            # Windows colour keys are binary. Drop faint antialiasing pixels outside the rim.
+            image.putalpha(image.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
+            self.plate.image = ImageTk.PhotoImage(image)
+            self.plate.configure(image=self.plate.image)
+            self.plate_size = (w, h)
 
     def set_visible(self, visible):
         self.user_hidden = not visible
         self.apply()
 
     # ---- content ----
-    def _label(self, text, font, color, top_pad, marker=None):
-        """marker: (speaker number, colour) shown as a coloured tag before the text."""
-        if marker is None:
-            lbl = self.tk.Label(self.body, text=text, font=font, fg=color, bg=self.text_bg, justify="center",
-                                wraplength=self.w - 24)
-            lbl.pack(fill="x", pady=(top_pad, 0))
-            self._bind(lbl)
-            return
+    def _caption_row(self, lines, gap=0, marker=None):
+        """Group an utterance and its translation beside one speaker number."""
         row = self.tk.Frame(self.body, bg=self.text_bg)
-        row.pack(pady=(top_pad, 0))
-        num, mcol = marker
-        tag = self.tk.Label(row, text=f"▍{num + 1}", font=("Segoe UI", max(9, int(font[1] * 0.75)), "bold"),
-                            fg=mcol, bg=self.text_bg)
-        tag.pack(side="left", anchor="n", padx=(0, 6))
-        lbl = self.tk.Label(row, text=text, font=font, fg=color, bg=self.text_bg, justify="left",
-                            wraplength=self.w - 90)
-        lbl.pack(side="left")
-        for wdg in (row, tag, lbl):
-            self._bind(wdg)
+        row.pack(fill="x", pady=(gap, 0))
+        available = self.w - 2 * self.inset
+        if marker:
+            from PIL import ImageTk
+
+            speaker, colour = marker
+            side = round(self.dpi * min(42, max(24, self.cfg["font"] * 1.35)))
+            pad = round(12 * self.dpi)
+            badge = ImageTk.PhotoImage(rounded_image(side, side, side // 3, colour))
+            tag = self.tk.Label(row, text=str(speaker + 1), image=badge, compound="center", bd=0,
+                                font=("Calibri", max(10, round(side / self.dpi * .48)), "bold"),
+                                fg=BG, bg=self.text_bg, padx=0, pady=0)
+            tag.image = badge
+            tag.pack(side="left", anchor="n", padx=(0, pad), pady=(2, 0))
+            available -= side + pad
+        body = self.tk.Frame(row, bg=self.text_bg)
+        body.pack(side="left", fill="x", expand=True)
+        for text, font, colour in lines:
+            label = self.tk.Label(body, text=text, font=font, fg=colour, bg=self.text_bg, bd=0,
+                                  padx=0, pady=0, wraplength=max(40, available - 4),
+                                  anchor="w" if marker else "center", justify="left" if marker else "center")
+            label.pack(fill="x")
 
     @staticmethod
     def _blend(color, amount):
@@ -4062,38 +4087,33 @@ class Overlay:
         """state: 'old' (dimmed), 'new' (latest finished line) or 'live' (being spoken)."""
         orig, lang, needs = ln["orig"], ln["lang"], ln.get("needs", True)
         eng, final_eng = ln.get("eng"), ln.get("done", False)
-        scale = 0.75 if state == "old" else 1.0
-        gap = 0 if first else max(2, int(self.cfg["font"] * 0.2))
+        scale = 0.82 if state == "old" else 1.0
+        gap = 0 if first else round(self.dpi * max(9, self.cfg["font"] * 0.55))
         show = self.cfg["show"]
 
         # colours: each voice gets its own colour once 2+ voices have been heard
         spk = ln.get("spk")
         voice = (SPEAKER_COLORS[spk % len(SPEAKER_COLORS)]
                  if spk is not None and len(self.spk_seen) > 1 and self.cfg.get("speakers", True) else None)
+        main = "#ffffff"
+        sub = voice or "#bcd5ff"
         if state == "live":
-            main, sub = "#fff3b0", "#d8cf98"
-        else:
-            main = voice or "#ffffff"
-            sub = self._blend(main, 0.3) if voice else "#a8dcff"
-            if state == "old":
-                main, sub = self._blend(main, 0.4), self._blend(sub, 0.45)
-        if eng and not final_eng:  # early / still-streaming English: a bit softer
-            eng_col = self._blend(main, 0.3)
-        else:
-            eng_col = main
-        marker = (spk, self._blend(voice, 0.4) if state == "old" else voice) if voice else None
+            main, sub = "#f1ecff", "#cfbfff"
+        elif state == "old":
+            main, sub = self._blend(main, .21), self._blend(sub, .13)
+        eng_col = self._blend(main, .15) if eng and not final_eng else main
+        marker = (spk, sub) if voice else None
 
         to = self._script_of(eng)
         if show == "original" or (not needs and not eng):
-            self._label(orig, self._font(lang, True, scale), main, gap, marker)
+            lines = [(orig, self._font(lang, True, scale), main)]
         elif show == "english":
-            if eng:
-                self._label(eng, self._font(to, True, scale), eng_col, gap, marker)
-            else:  # no translation yet: show what was said, small
-                self._label(orig, self._font(lang, False, scale), sub, gap, marker)
+            lines = ([(eng, self._font(to, True, scale), eng_col)] if eng else
+                     [(orig, self._font(lang, False, scale), sub)])
         else:
-            self._label(orig, self._font(lang, False, scale), sub, gap, marker)
-            self._label(eng or "…", self._font(to, True, scale), eng_col if eng else "#6a6a6a", 1)
+            lines = [(orig, self._font(lang, False, scale), sub),
+                     (eng or "…", self._font(to, True, scale), eng_col if eng else "#adb7da")]
+        self._caption_row(lines, gap, marker)
 
     def _script_of(self, text):
         """Font language for a translation: English, or e.g. Chinese when captioning into Chinese."""
@@ -4135,7 +4155,7 @@ class Overlay:
             wdg.destroy()
         if self.status_text:
             text, color = self.status_text
-            self._label(text, self._font("en", True), color, 0)
+            self._caption_row([(text, self._font("en", True), color)])
         else:
             # The line being spoken comes on top of the finished lines: when someone carries on their
             # sentence after a pause, the part before it stays up (dimmed) until the new part is finished.
@@ -4233,6 +4253,12 @@ class Overlay:
         self.spk_seen = set()
         self._redraw()
 
+    def stopped(self):
+        """Remove the overlay immediately, preserving the user's visibility preference."""
+        self.clear()
+        self.faded = True
+        self._update_layers()
+
     def _activity(self):
         self.last_activity = time.monotonic()
         if self.faded:
@@ -4261,7 +4287,7 @@ class Overlay:
         hold = self._time_on_screen()
         # Nothing left to show (live text for a sound that turned out not to be words): no empty box
         empty = not (self.status_text or self.live or self._current())
-        if listening and not self.faded and (empty or (hold > 0 and now - self.last_activity > hold)):
+        if not self.faded and (empty or (listening and hold > 0 and now - self.last_activity > hold)):
             self.faded = True
             self._update_layers()  # nobody's talking: take the captions off screen
             for ln in self.lines:  # ...for good: whoever speaks next starts with an empty box
@@ -4860,6 +4886,49 @@ def translate_screen_text(texts, cfg, job, status=log, model=VISION_MODEL):
     return parse_numbered(reply, len(texts))
 
 
+PASTE_LIMIT = 6000  # characters translated at once on the Translate page
+
+
+def translate_pasted(text, cfg, target, job, on_text, status=log, source=None):
+    """Translates text pasted on the Translate page into the target language, with the model already
+    loaded for captions. on_text(translation so far) is called as it comes in. Returns the translation."""
+    name, short = TARGET_PROMPT_NAME.get(target, target), TARGET_SHORT.get(target, target)
+    prompt = (f"You translate text the user pasted into natural {name}. Translate the meaning, the way a "
+              "native speaker would say it. Keep names as names, and keep slang and tone (casual stays casual, "
+              "rude stays rude, swearing stays swearing). Keep the same paragraphs, line breaks and lists. "
+              f"Anything already in {short} stays as it is. Reply with only the translation: no notes, "
+              "no quotes, no explanations.")
+    if source:
+        prompt += f"\nThe source language is {TARGET_PROMPT_NAME[source]}."
+    topic, words = (cfg.get("topic") or "").strip(), parse_words(cfg)
+    if topic:
+        prompt += f"\nWhat it's likely about: {topic}"
+    if words:
+        meanings = word_meanings(cfg)
+        prompt += "\nNames and terms that may appear: " + "; ".join(
+            f"{w} ({short_meaning(meanings[w])})" if w in meanings else w for w in words)
+    model = loaded_model(cfg)
+    if not model_ready(model):
+        ensure_model(model, status)
+    job.check()
+    status("Translating...")
+
+    def got(so_far):
+        job.check()
+        on_text(_clean_pasted(so_far))
+
+    reply = HOST.chat(model, [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
+                      max_tokens=min(6000, 200 + 3 * len(text)), temperature=0.2, timeout=300,
+                      status=status, on_text=got)
+    job.check()
+    return _clean_pasted(reply), model
+
+
+def _clean_pasted(reply):
+    reply = re.sub(r"(?s)^\s*<think>.*?(</think>|$)", "", reply)
+    return reply.strip()
+
+
 def read_screenshot(job, cfg, status=log):
     """Finds the text in job.image and translates whatever isn't in the caption language.
     Returns the text blocks; the ones that got an 'eng' (translation) are painted over.
@@ -5372,7 +5441,7 @@ class HistoryWindow:
 
         self.tk, self.history, self.cfg = tk, history, cfg
         self.win = w = tk.Toplevel(root)
-        w.title("LiveSubs - History")
+        w.title("LiveSubs  ·  Chat history")
         w.geometry("760x620")
         w.minsize(480, 300)
         if icon:
@@ -5382,7 +5451,8 @@ class HistoryWindow:
                 pass
         themed_window(w)
 
-        top = ttk.Frame(w, padding=(14, 14, 14, 10))
+        ttk.Label(w, text="Chat history", font=("Trebuchet MS", 18, "bold")).pack(anchor="w", padx=16, pady=(14, 0))
+        top = ttk.Frame(w, padding=(16, 12, 16, 14))
         top.pack(fill="x")
         ttk.Label(top, text="Session", style="Muted.TLabel").pack(side="left")
         self.session_cb = ttk.Combobox(top, state="readonly", width=22)
@@ -5396,18 +5466,18 @@ class HistoryWindow:
 
         mid = ttk.Frame(w, padding=(14, 0, 14, 0))
         mid.pack(fill="both", expand=True)
-        self.text = tk.Text(mid, relief="flat", wrap="word", padx=16, pady=12, spacing1=2, font=("Segoe UI", 11),
+        self.text = tk.Text(mid, relief="flat", wrap="word", padx=16, pady=12, spacing1=2, font=("Calibri", 13),
                             cursor="arrow", highlightthickness=1)
         sb = ttk.Scrollbar(mid, command=self.text.yview, style="Thin.Vertical.TScrollbar")
         self.text.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y", padx=(6, 0))
         self.text.pack(side="left", fill="both", expand=True)
         self.text.tag_configure("time", font=("Consolas", 9))
-        self.text.tag_configure("who", font=("Segoe UI", 9, "bold"))
-        self.text.tag_configure("eng", font=("Segoe UI", 12, "bold"), lmargin1=14, lmargin2=14, spacing3=10)
-        self.text.tag_configure("screen", font=("Segoe UI", 9, "bold"))
+        self.text.tag_configure("who", font=("Calibri", 11, "bold"))
+        self.text.tag_configure("eng", font=("Calibri", 13, "bold"), lmargin1=14, lmargin2=14, spacing3=10)
+        self.text.tag_configure("screen", font=("Calibri", 11, "bold"))
         for i in range(len(SPEAKER_COLORS)):
-            self.text.tag_configure(f"spk{i}", font=("Segoe UI", 9, "bold"))
+            self.text.tag_configure(f"spk{i}", font=("Calibri", 11, "bold"))
         self._paint()
         # read-only, but text can still be selected and copied
         self.text.bind("<Key>", lambda e: None if (e.state & 0x4 and e.keysym.lower() in ("c", "a")) else "break")
@@ -5424,17 +5494,17 @@ class HistoryWindow:
 
     def _paint(self):
         """The log's colours."""
-        self.orig_colour = "#a8dcff"
+        self.orig_colour = "#b8ddff"
         t = self.text
-        t.configure(bg=UI["card"], fg="#e8e8e8", insertbackground=UI["text"], highlightbackground=UI["border"],
+        t.configure(bg=UI["card"], fg=UI["text"], insertbackground=UI["text"], highlightbackground=UI["border"],
                     highlightcolor=UI["border"], selectbackground=UI["accent"], selectforeground="#ffffff")
-        t.tag_configure("time", foreground="#7b8594")
-        t.tag_configure("who", foreground="#9aa4b2")
-        t.tag_configure("eng", foreground="#ffffff")
-        t.tag_configure("screen", foreground="#c9a2ff")
-        t.tag_configure("hit", background="#4a3d00")
-        for i, col in enumerate(SPEAKER_COLORS):
-            t.tag_configure(f"spk{i}", foreground=col)
+        t.tag_configure("time", foreground=UI["faint"])
+        t.tag_configure("who", foreground=UI["muted"])
+        t.tag_configure("eng", foreground=UI["text"])
+        t.tag_configure("screen", foreground="#d8baff")
+        t.tag_configure("hit", background="#695114")
+        for i, colour in enumerate(SPEAKER_COLORS):
+            t.tag_configure(f"spk{i}", foreground=colour)
 
     # ---- data ----
     def refresh_sessions(self):
@@ -5728,35 +5798,38 @@ def restart_livesubs(how="restart"):
 
 
 # --------------------------------------------------------------------------
-# Look of the windows: near-black with soft coloured glows, rounded cards
+# Shared surface, text and control colours
 # --------------------------------------------------------------------------
 THEMES = {
-    "dark": {"bg": "#0c0e13", "card": "#15171e", "card2": "#22252f", "field": "#1b1e27", "border": "#2d313d",
-             "text": "#eceef3", "muted": "#a3a9b6", "faint": "#717887",
-             "accent": "#5b67f1", "accent_hi": "#6e79f4", "hover": "#2a2e3a", "off": "#323644",
-             "off_knob": "#c3c8d2", "dis": "#1e2129", "btn_dis": "#191b22", "accent_dis": "#2f3577",
-             "card_fill": (19, 21, 34, 212), "card_edge": (255, 255, 255, 20), "divider": (255, 255, 255, 13),
-             "nav_pick": (91, 103, 241, 44), "nav_hover": (255, 255, 255, 10), "accent_text": "#8f98ff",
-             "bubble": (255, 255, 255, 20), "scene": "night",
-             "head": ((31, 36, 74, 220), (44, 33, 70, 220)), "scroll": "#333846", "scroll_hi": "#404656",
-             "glows": (("#3d4fd1", 0.36), ("#1b6b58", 0.16), ("#8d2d4a", 0.18), ("#6a3bb0", 0.24)),
-             "dark_title": 1},
+    "twilight": {
+        "bg": "#10142c", "rail": (12, 17, 40, 156), "card": "#191e38", "card2": "#2a3152",
+        "field": "#181e39", "border": "#465077", "divider": (206, 222, 255, 37),
+        "text": "#fafaff", "muted": "#d1d9f5", "faint": "#b4bedf",
+        "accent": "#525be2", "accent_hi": "#737afa", "accent_text": "#c5ceff",
+        "primary": "#5963ee", "primary_hi": "#6975ff", "ink": "#ffffff",
+        "hover": "#3a4166", "off": "#545d80", "off_knob": "#e2e6fa",
+        "dis": "#414966",
+        "card_fill": (17, 22, 48, 140), "card_edge": (220, 230, 255, 55),
+        "nav_pick": (126, 132, 255, 74), "nav_hover": (204, 214, 255, 26),
+        "head": ((20, 25, 58, 170), (32, 26, 74, 65)), "scroll": "#48527a", "scroll_hi": "#64709a",
+        "wave": ("#96e4ff", "#acccff", "#c3bcff", "#e8baff"),
+        "live": "#5ce4af", "dark_title": 1,
+    },
 }
-# The coloured icons at the start of the settings (left colour, right colour)
-TILE_COLOURS = {"blue": ("#3b82f6", "#5b6cf6"), "violet": ("#8b5cf6", "#a855f7"), "pink": ("#ec4899", "#f4567a"),
-                "orange": ("#f59e0b", "#f97316"), "green": ("#10b981", "#22b8a0"), "teal": ("#06b6d4", "#3b8cf6"),
-                "red": ("#ef4444", "#f66a3c"), "indigo": ("#6366f1", "#8b5cf6"), "slate": ("#64748b", "#8595ab")}
-UI = dict(THEMES["dark"], name="dark")
+UI = dict(THEMES["twilight"], name="twilight")
 
 
-def use_theme(name="dark"):
+def use_theme(name="twilight"):
     """Sets the colours every window is drawn with."""
     UI.clear()
     UI.update(THEMES[name])
     UI["name"] = name
     return name
-UI_FONT, UI_BOLD = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
-UI_SMALL, UI_H2, UI_TITLE = ("Segoe UI", 9), ("Segoe UI Semibold", 12), ("Segoe UI", 22, "bold")
+
+
+UI_FONT, UI_BOLD = ("Calibri", 12), ("Calibri", 12, "bold")
+UI_SMALL, UI_H2 = ("Calibri", 11), ("Calibri", 14, "bold")
+UI_TITLE = ("Trebuchet MS", 21, "bold")
 
 
 def themed_window(win):
@@ -5770,11 +5843,7 @@ def themed_window(win):
             hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or int(win.wm_frame(), 16)
             on = ctypes.c_int(UI["dark_title"])
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), 4)
-            # Windows 11: the title bar and the thin border in the colour of the sky behind the window
-            sky = SCENES[UI.get("scene", "night")]["sky"][0]
-            r, g, b = _rgb(sky)
-            text = "#ffffff" if (0.299 * r + 0.587 * g + 0.114 * b) < 150 else "#111633"
-            for attr, colour in ((35, sky), (34, sky), (36, text)):  # CAPTION, BORDER, TEXT colours
+            for attr, colour in ((35, UI["bg"]), (34, UI["bg"]), (36, UI["text"])):  # CAPTION, BORDER, TEXT colours
                 cr, cg, cb = _rgb(colour)
                 ref = ctypes.c_uint(cr | (cg << 8) | (cb << 16))
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(ref), 4)
@@ -5945,34 +6014,32 @@ def rounded_image(w, h, r, fill, outline=None, line=1, gradient=None):
     return body
 
 
-SCENES = {
-    # sky from top to the horizon; mountains from far to near; where the moon or sun is (parts of the window)
-    "night": {"sky": ("#060918", "#121741", "#34275c"), "hills": ("#2f2c63", "#232153", "#18173c", "#0e0e26"),
-              "mist": "#4d3f8a", "orb": (0.905, 0.105), "stars": 260},
-}
-
-
 def _smooth(edge0, edge1, x):
     t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
     return t * t * (3 - 2 * t)
 
 
-def backdrop_image(w, h, pal=None):
+def backdrop_image(w, h):
     """The window's background: a drawn landscape - mountains under a starry sky with a crescent moon."""
     import random
 
     from PIL import Image, ImageDraw, ImageFilter
 
-    pal = pal or UI
-    sc = SCENES[pal.get("scene", "night")]
-    rnd = random.Random(11)  # the same picture every time
-    w, h = max(2, w), max(2, h)
-    S = min(w, h) / 664  # sizes below are for a window 664 high
+    rnd = random.Random(11)
+    # Limit the working arrays on high-DPI screens. Controls still use native pixels.
+    size = w, h
+    scale = min(1.0, 1640 / w, 1120 / h)
+    w, h = max(2, round(w * scale)), max(2, round(h * scale))
+    S = min(w, h) / 664
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    # the sky: three colours top to bottom
-    top, mid, low = (np.array(_rgb(c), np.float32) for c in sc["sky"])
-    t = (yy / h)[..., None]
-    img = np.where(t < 0.5, top + (mid - top) * (t / 0.5), mid + (low - mid) * ((t - 0.5) / 0.5))
+    x, y = xx / w, yy / h
+    # Violet twilight over the pass, with cooler light at the western edge.
+    img = np.empty((h, w, 3), np.float32)
+    img[:] = _rgb("#090f2a")
+    img += np.exp(-((y - .37) / .24) ** 2)[..., None] * np.array([62, 64, 125], np.float32)
+    img += np.exp(-((x - .72) / .27) ** 2 - ((y - .32) / .13) ** 2)[..., None] * np.array([100, 33, 48], np.float32)
+    img += np.exp(-((x - .2) / .26) ** 2 - ((y - .23) / .19) ** 2)[..., None] * np.array([3, 43, 60], np.float32)
+    del x, y
 
     def over(colour, alpha, box=None):
         """Lays a colour over the picture, as strong as alpha (0-1, an array the size of box)."""
@@ -5986,23 +6053,26 @@ def backdrop_image(w, h, pal=None):
         x1, y1 = min(w, int(cx + r) + 2), min(h, int(cy + r) + 2)
         return (x0, y0, x1, y1), xx[y0:y1, x0:x1] - cx, yy[y0:y1, x0:x1] - cy
 
-    ox, oy = sc["orb"][0] * w, sc["orb"][1] * h
+    ox, oy = 0.564 * w, 0.06 * h
     # a faint band of the Milky Way, across from bottom left to top right
-    band = np.abs((yy / h - 0.75) + (xx / w) * 0.75) / 0.16
-    noise = Image.effect_noise((max(2, w // 12), max(2, h // 12)), 70).filter(ImageFilter.GaussianBlur(2))
+    band = np.abs((yy / h - 0.40) + (xx / w) * 0.44) / 0.16
+    noise = Image.fromarray(np.random.default_rng(11).integers(0, 256, (56, 84), dtype=np.uint8))
+    noise = noise.filter(ImageFilter.GaussianBlur(2))
     cloudy = np.array(noise.resize((w, h), Image.BICUBIC).filter(ImageFilter.GaussianBlur(6 * S)),
                       np.float32) / 255
     cloudy = (cloudy - cloudy.min()) / max(1e-6, np.ptp(cloudy))
     over("#7c6fd6", np.exp(-band ** 2) * (0.10 + 0.16 * cloudy) * _smooth(0.75, 0.2, yy / h))
     # stars: soft points, a few with rays; more of them higher up
-    for _ in range(sc["stars"]):
+    for _ in range(370):
         x, y = rnd.random() * w, (rnd.random() ** 1.6) * h * 0.66
-        if (y < 0.16 * h and x > 0.23 * w) or 0.23 * w < x < 0.37 * w:  # none beside titles and headings
+        if (0.24 * w < x < 0.44 * w and y < 0.12 * h) or math.hypot(x - ox, y - oy) < 21 * S:
             continue
         big = rnd.random() < 0.06
-        s = (0.55 + rnd.random() * 0.5) * (1.6 if big else 1.0) * max(1.0, S)
+        s = (0.34 + rnd.random() * 0.49) * (1.6 if big else 1.0) * max(1.0, S)
         b = (0.35 + rnd.random() * 0.55) * (1.0 if big else 0.85) * (1 - 0.6 * y / (h * 0.66))
         tint = rnd.choice(("#ffffff", "#ffffff", "#dfe6ff", "#fff1dc", "#e6dcff"))
+        if (x > .63 * w and .03 * h < y < .105 * h) or (x < .49 * w and y > .13 * h):
+            continue
         r = 14 * S if big else 4 * s
         box, dx, dy = window(x, y, r)
         a = b * np.exp(-(dx * dx + dy * dy) / (2 * s * s))
@@ -6012,7 +6082,7 @@ def backdrop_image(w, h, pal=None):
             a += 0.18 * b * np.exp(-(dx * dx + dy * dy) / (2 * (3.2 * s) ** 2))
         over(tint, np.clip(a, 0, 1), box)
     # the moon: a halo, then a crescent with the rest of it just showing
-    R = 15 * S
+    R = 13 * S
     box, dx, dy = window(ox, oy, R * 9)
     d = np.sqrt(dx * dx + dy * dy)
     over("#8c82ff", 0.22 * np.exp(-np.maximum(0, d - R) / (2.2 * R)) * _smooth(R * 9, R * 3, d), box)
@@ -6025,33 +6095,53 @@ def backdrop_image(w, h, pal=None):
     over("#f6f3ff", disc * shadow * shade, box)
     sky = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
 
-    # mountains, far to near: pointed peaks with small bumps, a little haze in front of the further ones
-    k = 2
-    xs = np.linspace(0, 1, 260)
-    for i, colour in enumerate(sc["hills"]):
-        base = (0.50 + i * 0.11) * h
-        ridge = np.zeros_like(xs)
-        for _j in range(4):
-            f, ph = rnd.uniform(1.2, 5.5) * (1 + i * 0.35), rnd.uniform(0, 6.3)
-            ridge += (1 - np.abs(np.sin(xs * f * np.pi / 2 + ph))) ** 1.6 / f
-        bumps = np.convolve(np.array([rnd.uniform(-1, 1) for _ in xs]), np.ones(3) / 3, "same")
-        ridge = (ridge - ridge.min()) / max(1e-6, np.ptp(ridge)) * (0.13 - i * 0.015) * h + bumps * 0.008 * h
-        mask = Image.new("L", (w * k, h * k), 0)
-        pts = [(float(x * w * k), float((base - y) * k)) for x, y in zip(xs, ridge)] + [(w * k, h * k), (0, h * k)]
-        ImageDraw.Draw(mask).polygon(pts, fill=255)
+    del img, cloudy, band, xx, yy
+
+    # Six overlapping ridges. The pass sits behind the waveform on Home.
+    layers = (
+        ("#7974be", (.37, .25, .35, .29, .40, .32, .19, .34, .28, .36, .26)),
+        ("#494f95", (.35, .44, .30, .40, .35, .31, .36, .39, .34, .29, .38)),
+        ("#2d3878", (.49, .34, .44, .51, .38, .48, .42, .52, .43, .37, .29)),
+        ("#232859", (.45, .57, .54, .45, .59, .66, .53, .49, .62, .50, .47)),
+        ("#151c41", (.73, .59, .60, .73, .67, .75, .79, .65, .64, .72, .58)),
+        ("#0b1129", (.76, .83, .89, .85, .79, .88, .95, .89, .82, .85, .74)),
+    )
+    xs = np.linspace(0, 1, w * 2)
+    for i, (colour, peaks) in enumerate(layers):
+        knots = np.linspace(0, 1, len(peaks))
+        knots[1:-1] += [rnd.uniform(-.03, .03) for _ in peaks[1:-1]]
+        ridge = np.interp(xs, knots, peaks)
+        for n in (40, 100, 230, 520):
+            noise = [rnd.uniform(-1, 1) for _ in range(n)]
+            ridge += np.interp(xs, np.linspace(0, 1, n), noise) * .65 / n
+        mask = Image.new("L", (w * 2, h * 2))
+        pts = list(zip(range(w * 2), (ridge * (h * 2)).astype(int).tolist()))
+        draw = ImageDraw.Draw(mask)
+        draw.polygon(pts + [(w * 2, h * 2), (0, h * 2)], fill=255)
+        if i >= 4:
+            # A distant tree line breaks up the two nearest silhouettes.
+            for x, y in pts[::3]:
+                tree = rnd.uniform(4, 21) * S * (i - 3)
+                for level in (0, .25, .5):
+                    radius = (.09 + .14 * level) * tree
+                    base = y - tree * (.5 - level)
+                    draw.polygon([(x, base - tree / 2), (x - radius, base + 2), (x + radius, base + 2)], fill=255)
         mask = mask.resize((w, h), Image.LANCZOS)
-        # a gentle shading: the tops of the hills a little lighter
-        lit = np.array(_rgb(colour), np.float32)
-        g = _smooth(base - 0.15 * h, base + 0.25 * h, yy[:, :1])
-        shade = lit * (1.06 - 0.10 * g)
-        hill = np.broadcast_to(np.clip(shade, 0, 255)[:, None, :] if shade.ndim == 2 else shade, (h, w, 3))
-        sky.paste(Image.fromarray(np.ascontiguousarray(hill.reshape(h, w, 3)).astype(np.uint8), "RGB"), (0, 0), mask)
-        if i < len(sc["hills"]) - 1:
-            v = (yy[:, 0] - (base - 0.02 * h)) / (0.12 * h)
-            haze = (70 * np.clip(v, 0, 1) * (1 - np.clip(v - 1, 0, 1))).astype(np.uint8)
-            sky.paste(Image.new("RGBA", (w, h), (*_rgb(sc["mist"]), 255)), (0, 0),
-                      Image.fromarray(np.repeat(haze[:, None], w, axis=1), "L"))
-    return sky
+        # Mist in the valley and a thin illuminated edge on the moonlit slopes.
+        mist = _smooth(min(peaks), max(peaks) + .05, np.linspace(0, 1, h)) * (1 - i / 5)
+        shades = np.array(_rgb(colour)) + mist[:, None] * np.array([39, 38, 68])
+        hill = Image.fromarray(shades.astype(np.uint8)[:, None, :]).resize((w, h))
+        if i < 3:
+            # A shifted silhouette reveals the ridgeline without vertical bands.
+            shift = round(S * (10 - i * 2))
+            shadow = Image.new("L", (w, h), 255)
+            centre = round(ox)
+            shadow.paste(mask.crop((shift, 0, centre + shift, h)), (0, 0))
+            shadow.paste(mask.crop((centre - shift, 0, w - shift, h)), (centre, 0))
+            glow = shadow.filter(ImageFilter.GaussianBlur(1.3 * S)).point(lambda v: (255 - v) // 4)
+            hill.paste("#dfd7ff", (0, 0, w, h), glow)
+        sky.paste(hill, (0, 0), mask)
+    return sky.resize(size, Image.LANCZOS) if size != sky.size else sky
 
 
 PANELS = []  # every Panel on screen, so new colours can be put on all of them at once
@@ -6066,7 +6156,7 @@ def _icon_font():
 
 
 class Panel:
-    """A window drawn on one canvas: a background picture (glows, rounded cards and fields), with text and
+    """A window drawn on one canvas: a background of cards and fields, with text and
     controls on top. It can hold pages, only one shown at a time, and can take new colours in place.
     Sizes are given at 100% and grown for the screen's scaling."""
 
@@ -6082,6 +6172,7 @@ class Panel:
         self.combos = []
         self.photos = []
         self._fonts = {}
+        self._heading_shadows = []
         self._backs = {}   # (theme, page) -> background picture
         self.group = None  # the page being built (None: on every page)
         self.pages, self.page, self.on_page = [], None, None
@@ -6140,7 +6231,7 @@ class Panel:
 
     # ---- what goes on the background picture ----
     def card(self, x, y, w, h, gradient=None):
-        self.shapes.append((self.group, 0, x, y, w, h, 14, "card_fill", "card_edge", "head" if gradient else None))
+        self.shapes.append((self.group, 0, x, y, w, h, 18, "card_fill", "card_edge", "head" if gradient else None))
 
     def field(self, x, y, w, h=34):
         self.shapes.append((self.group, 1, x, y, w, h, 8, "field", "border", None))
@@ -6148,25 +6239,13 @@ class Panel:
     def line(self, x, y, w):
         self.shapes.append((self.group, 1, x, y, w, 1, 0, "divider", None, None))
 
-    def tile(self, x, y, s, colours, glyph, size=12):
-        """A small rounded square in two colours with a white icon in it."""
-        self.shapes.append((self.group, 2, x, y, s, s, round(s * 0.28), None, None, colours))
-        item = self.text(x + s / 2, y + s / 2, glyph, font=(_icon_font(), size), fill="#ffffff", anchor="center")
-        self._colour_glyph(item, colours)
-
-    def _colour_glyph(self, item, colours):
-        r, g, b = (int(v + (255 - v) * 0.3) for v in _rgb(colours[0]))  # the icon in its colour, a little lighter
-        self.c.itemconfig(item, fill=f"#{r:02x}{g:02x}{b:02x}")
-
-    def bubble(self, x, y, w, h, colour):
-        """A speech bubble: colour is a colour key, or (left colour, right colour)."""
-        two = isinstance(colour, tuple) and len(colour) == 2 and isinstance(colour[0], str)
-        self.shapes.append((self.group, 1, x, y, w, h, 13, None if two else colour, None if two else "card_edge",
-                            colour if two else None))
+    def tile(self, x, y, s, glyph, size=12, colour=None):
+        self.text(x + s / 2, y + s / 2, glyph, font=(_icon_font(), size),
+                  fill=colour or (UI["accent_text"] if size > 12 else UI["muted"]), anchor="center")
 
     def chip(self, x, y, text):
         """A small key name in a box, like Ctrl+Alt+T; x is where it ends. Returns where it starts."""
-        f = ("Segoe UI Semibold", 9)
+        f = ("Calibri", 10, "bold")
         w = self.font(f).measure(text) / self.S + 16
         self.shapes.append((self.group, 1, x - w, y - 11, w, 22, 6, "field", "border", None))
         self.text(x - w / 2, y, text, font=f, fill=UI["muted"], anchor="center")
@@ -6231,23 +6310,39 @@ class Panel:
     # ---- drawing the background ----
     def _render(self, page, pal):
         """The background picture for one page, in the colours `pal` (PIL; can run off the main thread)."""
-        from PIL import Image, ImageFilter
+        from PIL import Image, ImageChops
 
-        W, H = self.size
-        im = backdrop_image(W, H, pal)
+        im = self._scene.copy()
+        # Fade the scenery just behind headings that sit outside a glass pane.
+        for group, x, y, width in self._heading_shadows:
+            if group == page:
+                from PIL import ImageFilter
+                pad = self.p(24)
+                shade = Image.new("RGBA", (self.p(width) + 2 * pad, 3 * pad))
+                shade.paste((6, 9, 35, 185), (pad, pad, pad + self.p(width), 2 * pad))
+                im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(self.p(9))),
+                                   (self.p(x) - pad, self.p(y) - 3 * pad // 2))
         shapes = sorted((s for s in self.shapes if s[0] in (None, page)), key=lambda s: s[1])  # cards, then fields
         col = lambda v: pal[v] if isinstance(v, str) and v in pal else v  # noqa: E731 - a colour key, or a colour
         for _pg, kind, x, y, w, h, r, fill, edge, grad in shapes:
             bw, bh = self.p(x + w) - self.p(x), self.p(y + h) - self.p(y)
-            if kind == 0:  # a card is frosted glass: the scenery behind it is blurred
-                at = (self.p(x), self.p(y), self.p(x) + bw, self.p(y) + bh)
-                im.paste(im.crop(at).filter(ImageFilter.GaussianBlur(self.p(16))), at[:2],
-                         rounded_image(bw, bh, self.p(r), "#ffffff").getchannel("A"))
-            if kind == 2:  # an icon square: tinted glass, with the icon in its colour
-                c0 = _rgb(grad[0])
-                fill, edge, grad = (*c0, 46), (*c0, 80), None
             box = rounded_image(bw, bh, self.p(r), col(fill), col(edge), max(1, self.p(1)), col(grad))
-            im.alpha_composite(box, (self.p(x), self.p(y)))
+            at = self.p(x), self.p(y)
+            if kind == 0:
+                # Blur the landscape beneath the pane, leaving the edges and foreground sharp.
+                region = (*at, at[0] + bw, at[1] + bh)
+                mask, ring = _round_masks(bw, bh, self.p(r), max(1, self.p(1)))
+                if not grad:
+                    im.paste(self._frost.crop(region), at, mask)
+                if r:
+                    # A thin highlight fades out along the rim, like light from above.
+                    ramp = Image.linear_gradient("L").resize((bw, bh))
+                    sheen = Image.new("RGBA", (bw, bh), (214, 224, 255, 0))
+                    shine = ramp.point(lambda a: int(14 * (1 - a / 255) ** 3))
+                    rim = ramp.point(lambda a: int(57 * (1 - a / 255) ** 2))
+                    sheen.putalpha(ImageChops.add(ImageChops.multiply(mask, shine), ImageChops.multiply(ring, rim)))
+                    box.alpha_composite(sheen)
+            im.alpha_composite(box, at)
         return im.convert("RGB")
 
     def _draw_back(self):
@@ -6287,7 +6382,12 @@ class Panel:
 
     def finish(self, w, h, page=None):
         """Puts the background under everything and sizes the window. With pages, shows `page` (or the first)."""
+        from PIL import Image, ImageFilter
+
         self.size = (self.p(w), self.p(h))
+        # Generate once per window. Page changes reuse the exact same landscape and blur.
+        self._scene = backdrop_image(*self.size) if self.pages else Image.new("RGBA", self.size, UI["bg"])
+        self._frost = self._scene.filter(ImageFilter.GaussianBlur(self.p(9))) if self.pages else self._scene
         self.bg = self.c.create_image(0, 0, anchor="nw")
         self.c.tag_lower(self.bg)
         self.c.config(width=self.size[0], height=self.size[1])
@@ -6324,7 +6424,7 @@ class PillButton(Drawn):
         self.tag = f"pill{id(self)}"
         self.bg = c.create_image(panel.p(x), panel.p(y), anchor="nw", tags=self.tag)
         self.label = c.create_text(panel.p(x + w / 2), panel.p(y + h / 2), text=text,
-                                   font=font or (("Segoe UI Semibold", 11) if accent else UI_FONT), tags=self.tag)
+                                   font=font or (("Calibri", 13, "bold") if accent else UI_FONT), tags=self.tag)
         c.tag_bind(self.tag, "<Enter>", lambda e: self._hover(True))
         c.tag_bind(self.tag, "<Leave>", lambda e: self._hover(False))
         c.tag_bind(self.tag, "<ButtonRelease-1>", lambda e: self.state == "normal" and self.command())
@@ -6337,13 +6437,18 @@ class PillButton(Drawn):
 
     def _draw(self):
         i = 2 if self.state == "disabled" else (1 if self.hover else 0)
-        fills = ((UI["accent"], UI["accent_hi"], UI["accent_dis"]) if self.accent
-                 else (UI["card2"], UI["hover"], UI["btn_dis"]))
-        edge = None if self.accent else UI["border"]
         p = self.pn.p
-        self.pn.c.itemconfig(self.bg, image=self.pic(i, lambda: rounded_image(p(self.w), p(self.h), p(9), fills[i],
-                                                                               edge, max(1, p(1)))))
-        fg = "#ffffff" if self.accent else UI["text"]
+
+        def surface():
+            edge = (233, 239, 255, 65)
+            if self.accent and i != 2:
+                gradient = (UI["primary_hi"], "#8659eb") if self.hover else (UI["primary"], "#7848df")
+                return rounded_image(p(self.w), p(self.h), p(12), None, edge, max(1, p(1)), gradient)
+            fills = ((182, 198, 255, 35), (190, 208, 255, 60), (110, 119, 154, 28))
+            return rounded_image(p(self.w), p(self.h), p(11), fills[i], edge, max(1, p(1)))
+
+        self.pn.c.itemconfig(self.bg, image=self.pic(i, surface))
+        fg = UI["ink"] if self.accent else UI["text"]
         self.pn.c.itemconfig(self.label, fill=UI["faint"] if self.state == "disabled" else fg)
 
     def config(self, text=None, state=None, **_):
@@ -6400,8 +6505,8 @@ class Toggle(Drawn):
         on, p = bool(self.var.get()), self.pn.p
         key = "dis" if self.state == "disabled" else ("on" if on else "off")
         sw, sh = self.sw, self.sh
-        color = {"on": UI["accent"], "off": UI["off"], "dis": UI["dis"]}[key]
-        knob = "#ffffff" if on else UI["off_knob"]
+        color = {"on": UI["accent_hi"], "off": UI["off"], "dis": UI["dis"]}[key]
+        knob = UI["ink"] if on else UI["off_knob"]
         try:
             self.pn.c.itemconfig(self.track, image=self.pic(key, lambda: rounded_image(p(sw), p(sh), p(sh / 2), color)))
             self.pn.c.coords(self.knob, p(self.x0 + (sw - sh + 3 if on else 3)), p(self.y0 + 3))
@@ -6460,7 +6565,7 @@ class Slider(Drawn):
         width, tw = max(2, p(kx - self.x0)), p(self.x1 - self.x0)
         c = self.pn.c
         c.itemconfig(self.rail, image=self.pic("rail", lambda: rounded_image(tw, max(2, p(4)), p(2), UI["off"])))
-        c.itemconfig(self.fill, image=self.pic(width, lambda: rounded_image(width, max(2, p(4)), p(2), UI["accent"])))
+        c.itemconfig(self.fill, image=self.pic(width, lambda: rounded_image(width, max(2, p(4)), p(2), UI["wave"][1])))
         c.itemconfig(self.knob, image=self.pic("knob", lambda: rounded_image(p(16), p(16), p(8), "#ffffff",
                                                                              UI["accent"], max(1, p(2)))))
         c.coords(self.knob, p(kx), p(self.y))
@@ -6505,15 +6610,15 @@ class NavItem(Drawn):
         else:
             c.itemconfig(self.bg, state="hidden")
         c.itemconfig(self.bar, state="normal" if self.picked else "hidden",
-                     image=self.pic("bar", lambda: rounded_image(p(3), p(18), p(1.5), UI["accent"])))
+                     image=self.pic("bar", lambda: rounded_image(p(3), p(18), p(1.5), UI["wave"][1])))
         c.itemconfig(self.icon, fill=UI["accent_text"] if self.picked else UI["muted"])
-        c.itemconfig(self.label, fill=UI["text"] if self.picked else UI["muted"],
+        c.itemconfig(self.label, fill=UI["accent_text"] if self.picked else UI["muted"],
                      font=UI_BOLD if self.picked else UI_FONT)
 
 
 class Wave(Drawn):
     """A small sound wave; step(True) moves it, step(False) lays it flat."""
-    BARS, FRAMES = 9, 36  # 36 steps of 0.14 s: one slow sway every 5 seconds
+    BARS, FRAMES = 37, 36
 
     def __init__(self, panel, x, y):
         super().__init__(panel)
@@ -6526,14 +6631,14 @@ class Wave(Drawn):
         from PIL import Image
 
         p, n, bw, gap = self.pn.p, self.BARS, 3, 3
-        im = Image.new("RGBA", (p(n * bw + (n - 1) * gap), p(24)), (0, 0, 0, 0))
+        im = Image.new("RGBA", (p(n * bw + (n - 1) * gap), p(68)), (0, 0, 0, 0))
+        phase = 2 * math.pi * (frame or 0) / self.FRAMES
         for j in range(n):
-            if frame is None:
-                h = 4
-            else:
-                shape = 0.45 + 0.55 * math.sin(math.pi * (j + 1) / (n + 1))
-                h = 4 + 18 * shape * abs(math.sin(j * 0.9 + frame * 2 * math.pi / self.FRAMES))
-            bar = rounded_image(p(bw), max(p(3), p(h)), p(bw / 2), UI["accent_text"])
+            envelope = math.sin(math.pi * (j + 1) / (n + 1)) ** 1.4
+            amplitude = abs(math.sin(j * 0.39 + phase) * math.cos(j * 1.29 - phase))
+            h = 4 if frame is None else 5 + 58 * envelope * (0.12 + 0.88 * amplitude)
+            colour = "#949bd4" if frame is None else UI["wave"][j * 4 // n]
+            bar = rounded_image(p(bw), max(p(3), p(h)), p(bw / 2), colour)
             im.alpha_composite(bar, (p(j * (bw + gap)), (im.height - bar.height) // 2))
         return im
 
@@ -6646,7 +6751,7 @@ class App:
             threading.Thread(target=warm, daemon=True).start()
 
     # ---- UI ----
-    PAGES = [("home", "", "Home"), ("captions", "", "Captions"), ("sound", "", "Sound"),
+    PAGES = [("home", "", "Home"), ("translate", "\ue8c1", "Translate"), ("captions", "", "Captions"), ("sound", "", "Call setup"),
              ("ai", "", "AI"), ("settings", "", "Settings")]
 
     def build_ui(self):
@@ -6662,7 +6767,7 @@ class App:
         setup_theme(r)
         pn = self.panel = Panel(r)
         cv = pn.c
-        # a side bar with the pages, and the page on the right: one column of cards, each a list of rows
+        # Shared dimensions for the navigation rail and page content
         W, H, M, GAP = 980, 664, 16, 16
         SB = 212
         X = M + SB + GAP          # where the page starts
@@ -6670,44 +6775,43 @@ class App:
         PAD = 20
         INNER = CW - 2 * PAD
         ROW, CTRL = 50, 280       # row height; width of the control on the right of a row
-        TILE = 30                 # the coloured icon at the start of a row
-        T = TILE_COLOURS
+        TILE = 22
 
-        # ---- side bar ----
-        pn.card(M, M, SB, H - 2 * M)
-        x = M + 20
-        if os.path.exists(ICON_PATH):
-            try:
-                from PIL import Image
-
-                icon = Image.open(ICON_PATH).convert("RGBA").resize((pn.p(22), pn.p(22)), Image.LANCZOS)
-                cv.create_image(pn.p(x), pn.p(M + 34), image=pn.photo(icon), anchor="w")
-                x += 32
-            except Exception:
-                pass
-        pn.text(x, M + 34, "LiveSubs", font=("Segoe UI Semibold", 14))
+        # Navigation stays in place as the main page changes.
+        rail = X - 24
+        pn.shapes.append((None, 0, 6, 9, rail - 6, H - 18, 20, "rail", "card_edge", None))
+        for i, h in enumerate((10, 21, 32, 17, 24, 10)):
+            pn.shapes.append((None, 1, 24 + i * 5, 44 - h / 2, 3, h, 1, "accent_text", None, None))
+        pn.text(66, 43, "LiveSubs", font=("Trebuchet MS", 17, "bold"))
         self.nav = {}
-        y = M + 72
+        y = 102
+        pn.text(26, y - 20, "WORKSPACE", font=("Calibri", 10, "bold"), fill=UI["faint"])
         for key, icon, name in self.PAGES:
-            self.nav[key] = NavItem(pn, M + 10, y, SB - 20, 40, icon, name, lambda k=key: pn.show_page(k))
-            y += 44
-        # at the bottom: how things are going, and the main button
-        bottom = H - M - 16
-        self.start_btn = PillButton(pn, M + 14, bottom - 46, SB - 28, 46, "Start subtitles", self.toggle_listen,
-                                    accent=True)
-        side_dot = Dot(pn, M + 20, bottom - 66)
-        self.status_var = tk.StringVar(value="Starting...")
-        pn.text(M + 30, bottom - 66, var=self.status_var, font=UI_SMALL, fill=UI["muted"], fit=SB - 48)
+            if key == "captions":
+                self.history_link = NavItem(pn, 14, y, rail - 28, 44, "", "Chat history", self.open_history)
+                y += 100
+                pn.text(26, y - 20, "PREFERENCES", font=("Calibri", 10, "bold"), fill=UI["faint"])
+            self.nav[key] = NavItem(pn, 14, y, rail - 28, 44, icon, name, lambda k=key: pn.show_page(k))
+            y += 48
+        pn.line(22, H - 116, rail - 44)
+        side_dot = Dot(pn, 28, H - 90)
+        self.status_var = tk.StringVar(value="Starting…")
+        pn.text(42, H - 90, var=self.status_var, font=UI_BOLD, fill=UI["muted"], fit=rail - 56)
+        self.side_start = PillButton(pn, 20, H - 68, rail - 40, 42, "Start captions", self.toggle_listen)
+
+        self.model_var = tk.StringVar()
+        model_label = pn.text(26, H - 58, var=self.model_var, font=UI_SMALL, fill=UI["faint"], fit=rail - 48)
 
         def picked(name):
+            cv.itemconfig(model_label, state="normal" if name == "home" else "hidden")
+            cv.itemconfig(self.side_start.tag, state="hidden" if name == "home" else "normal")
             for k, item in self.nav.items():
                 item.set(k == name)
         pn.on_page = picked
 
         # ---- the pages ----
         class Page:
-            """A page: a title, then groups of rows in cards. A row can start with a coloured icon:
-            ic=(glyph, colour name in TILE_COLOURS)."""
+            """A page with a title and grouped settings."""
 
             def __init__(page, key, title=None, about=None, ic=None):
                 pn.begin_page(key)
@@ -6715,16 +6819,18 @@ class App:
                 if title:
                     tx = X + 4
                     if ic:
-                        pn.tile(X + 2, M + 8, 52, T[ic[1]], ic[0], size=20)
+                        pn.tile(X + 2, M + 8, 52, ic, size=20)
                         tx = X + 70
-                    pn.text(tx, M + 22, title, font=("Segoe UI Semibold", 20))
+                    pn.text(tx, M + 22, title, font=UI_TITLE)
                     pn.text(tx, M + 52, about, fill=UI["muted"])
                     page.y = M + 76
                 page.top = None
 
             def group(page, title):
                 page.close()
-                pn.text(X + 4, page.y + 14, title, font=UI_BOLD, fill=UI["muted"])
+                width = pn.font(UI_BOLD).measure(title) / pn.S
+                pn._heading_shadows.append((pn.group, X - 6, page.y + 13, width + 20))
+                pn.text(X + 4, page.y + 13, title, font=UI_BOLD, fill=UI["text"])
                 page.top = page.y + 28
                 page.y = page.top + 6
                 page.rows = 0
@@ -6748,7 +6854,7 @@ class App:
             def _icon(page, ic, y, h):
                 if not ic:
                     return 0
-                pn.tile(X + PAD, y + (h - TILE) / 2, TILE, T[ic[1]], ic[0])
+                pn.tile(X + PAD, y + (h - TILE) / 2, TILE, ic)
                 return TILE + 14
 
             def label(page, text, note=None, note_var=None, ctrl=CTRL, h=ROW, ic=None):
@@ -6789,67 +6895,100 @@ class App:
                 x0, y, h = page.label(text, ic=ic)
                 Slider(pn, x0 - 8, y + h / 2 - 17, CTRL + 8, var, lo, hi, command, show)
 
-        # Home: how things are going (with a picture of a line being heard and translated), this call's
-        # settings, and the tools
         pg = Page("home")
-        HERO = 128
-        pn.card(X, M, CW, HERO, gradient=True)
+        pn.text(X, 43, "Live captions", font=UI_TITLE)
+        self.vis_btn = PillButton(pn, X + CW - 332, 23, 144, 42, "Hide captions", self.toggle_visible)
+        self.start_btn = PillButton(pn, X + CW - 176, 23, 176, 42, "Start captions", self.toggle_listen,
+                                    accent=True)
+        pn.card(X, 86, CW, 122, gradient=True)
         hx = X + 24
-        main_dot = Dot(pn, hx + 4, M + 28)
-        chip = pn.text(hx + 14, M + 28, "Speech", fill=UI["muted"], font=UI_SMALL)
-        self.dot = Dots(main_dot, side_dot)
-        self.tr_dot = Dot(pn, pn.right(chip) + 16, M + 28)
-        chip = pn.text(pn.right(chip) + 26, M + 28, "Translator", fill=UI["muted"], font=UI_SMALL)
+        self.dot = Dots(Dot(pn, hx + 4, 123), side_dot)
+        pn.text(hx + 19, 121, var=self.status_var, font=("Trebuchet MS", 18, "bold"), fit=390)
         self.hear_var = tk.StringVar()
-        art = X + CW - 22 - 250  # where the picture starts
-        pn.text(pn.right(chip) + 18, M + 28, var=self.hear_var, fill=UI["faint"], font=UI_SMALL,
-                fit=art - pn.right(chip) - 36)
-        pn.text(hx, M + 66, var=self.status_var, font=("Segoe UI", 19, "bold"), fit=art - hx - 12)
-        self.tr_var = tk.StringVar(value="Starting...")
-        pn.text(hx, M + 100, var=self.tr_var, fill=UI["muted"], fit=art - hx - 16)
-        # what was heard: a sound wave (it moves while subtitles are on) and the words...
-        pn.bubble(art, M + 22, 204, 38, "bubble")
-        self.wave = Wave(pn, art + 14, M + 41)
-        pn.text(art + 78, M + 41, "你好！最近怎么样？", font=("Microsoft YaHei UI", 10))
-        # ...and its translation
-        pn.bubble(art + 58, M + 70, 192, 38, ("#5b67f1", "#9b5cf0"))
-        pn.text(art + 58 + 96, M + 89, "Hi! How have you been?", fill="#ffffff", font=UI_BOLD, anchor="center")
-        pg.y = M + HERO + 8
+        pn.text(hx, 154, var=self.hear_var, font=UI_FONT, fill=UI["muted"], fit=420)
+        self.tr_dot = Dot(pn, hx + 4, 181)
+        self.tr_var = tk.StringVar(value="Starting translator…")
+        pn.text(hx + 18, 180, var=self.tr_var, fill=UI["muted"], font=UI_SMALL, fit=420)
+        self.wave = Wave(pn, X + CW - 252, 147)
 
-        pg.group("This call")
-        self.lang_cb = pg.select("Spoken language", [spoken_label(code) for _, code in LANGUAGES],
-                                 ic=("", "blue"))
+        col = (CW - 16) // 2
+        right = X + col + 16
+        field_w = col - 2 * PAD
+
+        def section(x, y, h, glyph, label, colour):
+            pn.card(x, y, col, h)
+            pn.tile(x + PAD, y + 16, 22, glyph, size=14, colour=colour)
+            pn.text(x + PAD + 33, y + 26, label, font=UI_H2)
+
+        section(X, 226, 252, "", "Audio source", "#88baff")
+        section(right, 226, 252, "", "Languages", "#c5a2ff")
+        left, rx = X + PAD, right + PAD
+        for x, y, label in ((left, 292, "Listen to"), (rx, 292, "Spoken language"), (rx, 358, "Captions in")):
+            pn.text(x, y, label, font=UI_SMALL, fill=UI["muted"])
+        self.appmode_cb = pn.combobox(cv, left, 307, field_w, list(APP_MODES))
+        self.appmode_cb.bind("<<ComboboxSelected>>", lambda e: self.app_mode_changed())
+        self.apps_var = tk.StringVar()
+        pn.text(left, 369, var=self.apps_var, fill=UI["muted"], fit=field_w)
+        PillButton(pn, left, 417, field_w, 40, "Choose apps", self.pick_apps, font=UI_BOLD)
+        self.lang_cb = pn.combobox(cv, rx, 307, field_w, [spoken_label(code) for _, code in LANGUAGES])
         self.lang_cb.set(spoken_label(c["language"] if c["language"] in dict(LANGUAGES).values() else ""))
         self.lang_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
-        self.target_cb = pg.select("Captions in", [n for n, _ in TARGETS], ic=("", "violet"))
+        self.target_cb = pn.combobox(cv, rx, 373, field_w, [n for n, _ in TARGETS])
         self.target_cb.set(next((n for n, code in TARGETS if code == c["target"]), "English"))
         self.target_cb.bind("<<ComboboxSelected>>", lambda e: self.target_changed())
         self.both_var = tk.BooleanVar(value=c["both_ways"])
-        self.both_cb = pg.toggle(self.both_var, self.target_changed, "Both ways", ic=("", "indigo"))
-        self.topic_var = tk.StringVar(value=c["topic"])
-        x0, y, h = pg.label("Topic", "What the call is about", ic=("", "teal"))
-        te = pn.entry(cv, x0, y + (h - 34) / 2, CTRL, self.topic_var)
-        te.bind("<FocusOut>", lambda e: self.hints_changed())
-        te.bind("<Return>", lambda e: self.hints_changed())
-        self.words_var = tk.StringVar()
-        pg.button("Custom words", None, "Edit list...", self.edit_words, note_var=self.words_var,
-                  ic=("", "orange"))
-        self._sync_words_label()
+        self.both_cb = Toggle(pn, rx, 416, field_w, self.both_var, self.target_changed, "Both ways", h=44)
 
-        pg.group("Tools")
-        x0, y, h = pg.label("Translate part of the screen", "Drag a box around text  ·  click the key to change it",
-                            ctrl=248, ic=("", "pink"))
-        self.key_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34, HOTKEY_LABEL, self.pick_box_key,
-                                  font=("Segoe UI Semibold", 9))
-        PillButton(pn, x0 + 128, y + (h - 34) / 2, 120, 34, "Translate", self.start_snip)
-        pg.button("History and chat log", "Everything said, with the translations", "Open", self.open_history,
-                  ic=("", "green"))
+        section(X, 496, 144, "", "Chat history", "#60e3c5")
+        section(right, 496, 144, "", "Screen translation", "#ff95c5")
+        pn.text(left, 554, "Search or export conversations", fill=UI["muted"])
+        pn.text(rx, 554, "Select an area to translate", fill=UI["muted"])
+        PillButton(pn, left, 582, field_w, 38, "Open history", self.open_history, font=UI_BOLD)
+        self.key_btn = PillButton(pn, rx, 582, 138, 38, HOTKEY_LABEL, self.pick_box_key, font=UI_SMALL)
+        PillButton(pn, rx + 148, 582, field_w - 148, 38, "Translate", self.start_snip, font=UI_BOLD)
+        pg.end()
+
+        # Translate: paste text, read it in your language
+        pg = Page("translate", "Translate text", "Paste or type text and read it in your language.",
+                  ic="\ue8c1")
+        BOX = 328
+
+        def text_box(x, y, w, h, **kw):
+            pn.field(x, y, w, h)
+            t = tk.Text(cv, wrap="word", bg=UI["field"], fg=UI["text"], insertbackground=UI["text"], relief="flat",
+                        highlightthickness=0, borderwidth=0, font=("Calibri", 13), selectbackground=UI["accent"],
+                        selectforeground="#ffffff", undo=True, padx=2, pady=2, **kw)
+            pn.place(t, x + 10, y + 8, w - 20, h - 16)
+            return t
+
+        pn.card(X, 108, CW, 530)
+        names = [name for name, _ in TARGETS]
+        pn.text(left, 137, "From", font=UI_BOLD)
+        pn.text(X + CW - PAD - 292, 137, "To", font=UI_BOLD)
+        self.paste_from = pn.combobox(cv, left, 158, 292, ["Auto-detect"] + names)
+        self.paste_from.current(0)
+        self.swap_btn = PillButton(pn, X + CW / 2 - 24, 158, 48, 34, "⇄", self.swap_pasted,
+                                   font=("Segoe UI Symbol", 16))
+        self.paste_cb = pn.combobox(cv, X + CW - PAD - 292, 158, 292, names)
+        code = c.get("paste_target") or c["target"]
+        self.paste_cb.set(next((n for n, k in TARGETS if k == code), "English"))
+        self.paste_cb.bind("<<ComboboxSelected>>", lambda e: self.paste_target_changed())
+        self.paste_in = text_box(left, 210, col - PAD, BOX)
+        self.paste_in.bind("<Control-Return>", lambda e: (self.translate_pasted(), "break")[1])
+        self.paste_out = text_box(right, 210, col - PAD, BOX)
+        self.paste_out.config(state="disabled")
+        PillButton(pn, left, 552, 90, 38, "Clear", self.clear_pasted)
+        self.paste_btn = PillButton(pn, X + col - 144, 552, 144, 38, "Translate", self.translate_pasted,
+                                    accent=True, font=UI_BOLD)
+        self.paste_copy = PillButton(pn, X + CW - PAD - 110, 552, 110, 38, "Copy", self.copy_pasted)
+        self.paste_var = tk.StringVar(value="Ctrl+Enter  ·  Translate text")
+        pn.text(left, 613, var=self.paste_var, font=UI_SMALL, fill=UI["muted"], fit=INNER)
         pg.end()
 
         # Captions
-        pg = Page("captions", "Captions", "How the captions look and behave on screen.", ic=("", "violet"))
+        pg = Page("captions", "Captions", "How the captions look and behave on screen.", ic="")
         pg.group("Look")
-        self.show_cb = pg.select("Show", list(SHOW_MODES), ic=("", "violet"))
+        self.show_cb = pg.select("Show", list(SHOW_MODES), ic="")
         self.show_cb.set({v: k2 for k2, v in SHOW_MODES.items()}.get(c["show"], "Original + translation"))
         self.show_cb.bind("<<ComboboxSelected>>", lambda e: self.simple_changed())
 
@@ -6858,82 +6997,88 @@ class App:
             pg.slider(text, var, lo, hi, lambda v: self.look_changed(key, cast(v)), show, ic=ic)
             return var
 
-        self.font_var = slider("Text size", "font", 10, 48, int, lambda v: f"{int(v)}", ("", "blue"))
-        slider("Background", "opacity", 0.0, 1.0, float, lambda v: f"{round(v * 100)}%",  # 0 = no box
-               ("", "pink"))
-        slider("Max width", "width", 0.25, 1.0, float, lambda v: f"{round(v * 100)}%", ("", "teal"))
+        self.font_var = slider("Text size", "font", 10, 48, int, lambda v: f"{int(v)}", "")
+        slider("Background opacity", "opacity", 0.0, 1.0, float, lambda v: f"{round(v * 100)}%",  # 0 = no box
+               "")
+        slider("Max width", "width", 0.25, 1.0, float, lambda v: f"{round(v * 100)}%", "")
         slider("Lines on screen", "history", 1, 4, lambda v: int(round(v)), lambda v: f"{int(round(v))}",
-               ("", "orange"))
+               "")
         pg.group("Behaviour")
         self.spk_var = tk.BooleanVar(value=c["speakers"])
         pg.toggle(self.spk_var, lambda: self.look_changed("speakers", self.spk_var.get()), "Label different speakers",
-                  ic=("", "green"))
+                  ic="")
         self.hide_en_var = tk.BooleanVar(value=c["hide_english"])
         pg.toggle(self.hide_en_var, lambda: self.look_changed("hide_english", self.hide_en_var.get()),
-                  "Hide lines that don't need translating", ic=("", "slate"))
+                  "Hide lines that don't need translating", ic="")
         x0, y, h = pg.label("Lock captions", f"Locked: clicks go through to what's behind  ·  {HOTKEY_LOCK_LABEL}",
-                            ctrl=120, ic=("", "red"))
+                            ctrl=120, ic="")
         self.lock_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34,
                                    "Unlock" if c["click_through"] else "Lock",
                                    lambda: self.set_locked(not self.cfg["click_through"]))
         self.overlay.on_lock = self.set_locked
         x0, y, h = pg.label("Captions on screen",
-                            f"Drag them to move them  ·  {HOTKEY_HIDE_LABEL} hides or shows them", ctrl=248, ic=("", "indigo"))
-        self.vis_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34, "Hide captions", self.toggle_visible)
+                            f"Drag them to move them  ·  {HOTKEY_HIDE_LABEL} hides or shows them", ctrl=248, ic="")
+        self.caption_vis_btn = PillButton(pn, x0, y + (h - 34) / 2, 120, 34, "Hide captions", self.toggle_visible)
         PillButton(pn, x0 + 128, y + (h - 34) / 2, 120, 34, "Reset place", self.overlay.reset_position)
         pg.end()
 
-        # Sound
-        pg = Page("sound", "Sound", "Which sound LiveSubs listens to.", ic=("", "teal"))
+        # Call setup
+        pg = Page("sound", "Call setup", "Choose an output device and help LiveSubs recognize names and terms.", ic="")
         pg.group("Listening")
-        self.appmode_cb = pg.select("Listen to", list(APP_MODES), ic=("", "teal"))
-        self.appmode_cb.set({v: k2 for k2, v in APP_MODES.items()}.get(c["app_mode"], "All apps"))
-        self.appmode_cb.bind("<<ComboboxSelected>>", lambda e: self.app_mode_changed())
-        self.apps_var = tk.StringVar()
-        self.apps_btn = pg.button("Apps", None, "Choose...", self.pick_apps, note_var=self.apps_var,
-                                  ic=("", "blue"))
-        x0, y, h = pg.label("Output device", "Where the call's sound comes out", ic=("", "violet"))
+        x0, y, h = pg.label("Output device", "Where the call's sound comes out", ic="")
         self.audio_cb = pn.combobox(cv, x0, y + (h - 34) / 2, CTRL - 42, [])
         self.audio_cb.bind("<<ComboboxSelected>>", lambda e: self.audio_changed())
         PillButton(pn, x0 + CTRL - 34, y + (h - 34) / 2, 34, 34, "↻", self.refresh_audio)
         self.refresh_audio()
+        pg.group("Conversation")
+        self.topic_var = tk.StringVar(value=c["topic"])
+        x0, y, h = pg.label("Topic", "What the call is about", ic="")
+        te = pn.entry(cv, x0, y + (h - 34) / 2, CTRL, self.topic_var)
+        te.bind("<FocusOut>", lambda e: self.hints_changed())
+        te.bind("<Return>", lambda e: self.hints_changed())
+        self.words_var = tk.StringVar()
+        pg.button("Custom words", None, "Edit list...", self.edit_words, note_var=self.words_var,
+                  ic="")
+        self._sync_words_label()
+
         pg.end()
 
         # AI
-        pg = Page("ai", "AI", "The models that hear and translate.", ic=("", "orange"))
+        pg = Page("ai", "AI", "The models that hear and translate.", ic="")
         pg.group("Models")
-        self.engine_cb = pg.select("Speech model", list(ENGINES), w=CTRL + 60, extra=150, ic=("", "pink"))
+        self.engine_cb = pg.select("Speech model", list(ENGINES), "Best accuracy for mixed languages",
+                                   w=CTRL + 84, ic="")
         self.engine_cb.set({v: k2 for k2, v in ENGINES.items()}[c["engine"]])
         self.engine_cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
-        self.dev_cb = pg.select("Runs on", list(DEVICES), ic=("", "orange"))
+        self.dev_cb = pg.select("Runs on", list(DEVICES), ic="")
         self.dev_cb.set({v: k2 for k2, v in DEVICES.items()}.get(c["device"], "Auto"))
         self.dev_cb.bind("<<ComboboxSelected>>", lambda e: self.engine_changed())
         choices = translator_choices(c)
-        self.tr_cb = pg.select("Translator", list(choices), ic=("", "violet"))
+        self.tr_cb = pg.select("Translator", list(choices), ic="")
         self.tr_cb.set({v: k2 for k2, v in choices.items()}.get(c["translator"], next(iter(choices))))
         self.tr_cb.bind("<<ComboboxSelected>>", lambda e: self.translator_changed())
         pg.group("Speed")
         self.game_var = tk.BooleanVar(value=c["game_mode"])
         pg.toggle(self.game_var, self.game_mode_changed, "Game mode",
-                  "Smoother games; each caption shows when its line ends", ic=("", "green"))
+                  "Smoother games; each caption shows when its line ends", ic="")
         pg.end()
 
         # Settings
-        pg = Page("settings", "Settings", "Start-up and updates.", ic=("", "slate"))
+        pg = Page("settings", "Settings", "Start-up and updates.", ic="")
         pg.group("General")
         self.auto_var = tk.BooleanVar(value=c["autostart"])
-        pg.toggle(self.auto_var, self.simple_changed, "Start subtitles when LiveSubs opens", ic=("", "green"))
+        pg.toggle(self.auto_var, self.simple_changed, "Start captions when LiveSubs opens", ic="")
         self.save_audio_var = tk.BooleanVar(value=c["save_audio"])
         pg.toggle(self.save_audio_var, lambda: self.look_changed("save_audio", self.save_audio_var.get()),
                   "Save each line's sound and text", "To teach the AI later. Only with everyone's OK.",
-                  ic=("", "orange"))
+                  ic="")
         pg.group("Updates")
         self.auto_update_var = tk.BooleanVar(value=c.get("auto_update", True))
         pg.toggle(self.auto_update_var, self.auto_update_changed, "Update by itself when LiveSubs opens",
-                  ic=("", "blue"))
+                  ic="")
         self.update_var = tk.StringVar(value=getattr(self, "_update_text", ""))
         self.update_btn = pg.button(f"Version {VERSION}", None, "Check now", self.check_updates_now, w=150,
-                                    note_var=self.update_var, ic=("", "slate"))
+                                    note_var=self.update_var, ic="")
         pg.end()
 
         pn.finish(W, H, "home")
@@ -6972,18 +7117,21 @@ class App:
     def _sync_app_widgets(self):
         mode = self.cfg["app_mode"]
         apps = ", ".join(self.cfg["apps"]) or "none chosen"
-        self.apps_btn.config(state="disabled" if mode == "all" else "normal")
+        self.appmode_cb.set(next(label for label, value in APP_MODES.items() if value == mode))
         self.audio_cb.config(state="readonly" if mode == "all" else "disabled")
         self.apps_var.set({"all": "Everything your PC plays",
                            "exclude": f"Ignoring: {apps}",
                            "include": f"Only: {apps}"}[mode])
 
     def app_mode_changed(self):
-        self.cfg["app_mode"] = APP_MODES[self.appmode_cb.get()]
+        mode = APP_MODES[self.appmode_cb.get()]
+        if mode != "all" and not self.cfg["apps"]:
+            self._sync_app_widgets()
+            self.pick_apps(mode=mode)
+            return
+        self.cfg["app_mode"] = mode
         save_settings(self.cfg)
         self._sync_app_widgets()
-        if self.cfg["app_mode"] != "all" and not self.cfg["apps"]:
-            self.pick_apps()
         self.restart_listening()
 
     def restart_listening(self):
@@ -6991,7 +7139,7 @@ class App:
             self.stop_listening()
             self.start_listening()
 
-    def pick_apps(self, ticked=None, where=None):
+    def pick_apps(self, ticked=None, where=None, mode=None):
         """ticked: {app: on/off} kept when the list is made again (Refresh, Add)."""
         tk = self.tk
         d = tk.Toplevel(self.root)
@@ -7005,8 +7153,9 @@ class App:
         pn = Panel(d)
         W, M, PAD = 440, 16, 22
         inner = W - 2 * M - 2 * PAD
-        verb = "ignore" if self.cfg["app_mode"] == "exclude" else "listen to"
-        pn.text(M + 4, M + 18, f"Apps to {verb}", font=("Segoe UI", 16, "bold"))
+        mode = mode or ("exclude" if self.cfg["app_mode"] == "exclude" else "include")
+        verb = "ignore" if mode == "exclude" else "listen to exclusively"
+        pn.text(M + 4, M + 18, f"Apps to {verb}", font=("Trebuchet MS", 16, "bold"))
         info = pn.text(M + 4, M + 40, "Apps show up here once they've played sound. Open the app first, then "
                        "press Refresh.", fill=UI["muted"], anchor="nw", width=W - 2 * M - 8)
         top = M + 40 + pn.height(info) + 16
@@ -7036,7 +7185,7 @@ class App:
             where = f"+{d.winfo_x()}+{d.winfo_y()}"
             d.grab_release()
             d.destroy()
-            self.pick_apps(keep, where)
+            self.pick_apps(keep, where, mode)
 
         def add_app(_e=None):
             name = add_var.get().strip()
@@ -7049,6 +7198,7 @@ class App:
 
         def save():
             self.cfg["apps"] = sorted(k for k, v in checks.items() if v.get())
+            self.cfg["app_mode"] = mode if self.cfg["apps"] else "all"
             save_settings(self.cfg)
             self._sync_app_widgets()
             d.grab_release()
@@ -7266,7 +7416,7 @@ class App:
         cv = pn.c
         W, M, PAD = 660, 16, 22
         inner = W - 2 * M - 2 * PAD
-        pn.text(M + 4, M + 18, "Custom words", font=("Segoe UI", 16, "bold"))
+        pn.text(M + 4, M + 18, "Custom words", font=("Trebuchet MS", 16, "bold"))
         info = pn.text(M + 4, M + 40, (
             "Names and words that come up in your calls. The speech AI listens out for them, so they get written "
             "down right. Say what a word means or who someone is, and the translator uses that too. "
@@ -7309,7 +7459,7 @@ class App:
         pn.text(M + PAD + LW + 2, y + 6, "e.g. who someone is (a guy or a woman), a nickname, a place, a work word",
                 font=UI_SMALL, fill=UI["faint"])
         note_var = tk.StringVar()
-        pn.text(M + PAD + LW + 2, y + 26, var=note_var, fill="#ff7b72")
+        pn.text(M + PAD + LW + 2, y + 26, var=note_var, fill="#ff969d")
         y += 44
         bw = 96
         new_btn_x = M + PAD
@@ -7491,10 +7641,15 @@ class App:
             self.want_listen = True
             self.stop_listening()
         self.loading = True
+        self.model_var.set("Loading speech model…")
+        self._sync_listen_buttons()
         self.asr = None
         engine, dev = self.cfg["engine"], self.cfg["device"]
         self.set_status("Loading speech model...", "#d9a400")
-        self.overlay.status("Loading...")
+        if self.want_listen:
+            self.overlay.status("Loading...")
+        else:
+            self.ready_status()
 
         def work():
             try:
@@ -7537,27 +7692,42 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     # ---- listening ----
+    def _sync_listen_buttons(self):
+        active = self.listener or (self.loading and self.want_listen)
+        for button in (self.start_btn, self.side_start):
+            button.config(text="Stop captions" if active else "Start captions")
+
     def start_listening(self):
         self.want_listen = True
         if not self.asr or self.listener:
             return
         if self.speakers:
             self.speakers.reset()
+        self.audio_error = None
         self.listener = Listener(self.asr, self.translator, self.cfg, self.q, self.speakers, self.gate)
         self.listener.start()
-        self.start_btn.config(text="Stop subtitles")
+        self.set_status("Starting…", "#e9bb65")
+        self.hear_var.set("Connecting to audio…")
+        self._sync_listen_buttons()
 
     def stop_listening(self):
         if self.listener:
             self.listener.stop()
             self.listener = None
-        self.start_btn.config(text="Start subtitles")
+        self._sync_listen_buttons()
 
     def toggle_listen(self):
+        if self.loading:
+            self.want_listen = not self.want_listen
+            self._sync_listen_buttons()
+            if self.want_listen:
+                self.set_status("Starting…", "#e9bb65")
+            else:
+                self.ready_status()
+            return
         if self.listener:
             self.want_listen = False
             self.stop_listening()
-            self.overlay.status("Paused", "#9a9a9a")
             self.ready_status()
         else:
             self.start_listening()
@@ -7588,7 +7758,137 @@ class App:
     def toggle_visible(self):
         show = self.overlay.user_hidden
         self.overlay.set_visible(show)
-        self.vis_btn.config(text="Hide captions" if show else "Show captions")
+        for button in (self.vis_btn, self.caption_vis_btn):
+            button.config(text="Hide captions" if show else "Show captions")
+
+    # ---- the Translate page ----
+    def swap_pasted(self):
+        """Reverse a completed translation only while it still matches the input and direction."""
+        if getattr(self, "paste_job", None):
+            return
+        text = self.paste_in.get("1.0", "end").strip()
+        source, target = self.paste_from.get(), self.paste_cb.get()
+        if source == "Auto-detect":
+            # Script alone cannot reliably distinguish Latin-script languages.
+            code = text_language(text, hint="")
+            source = next((name for name, k in TARGETS if k == code), None)
+            if not code and re.search("[a-zA-Z]", text) and looks_english(text):
+                source = "English"
+            if not source or source == target:
+                self.paste_var.set("Choose the original language on the left first, then swap.")
+                self.paste_from.focus_set()
+                return
+        if source == target:
+            self.paste_var.set("Choose two different languages to swap.")
+            return
+        result = self.paste_out.get("1.0", "end").strip()
+        pair = getattr(self, "paste_pair", None)
+        if result and pair in ((text, self.paste_from.get(), target), (text, "Auto-detect", target)):
+            self.paste_in.replace("1.0", "end", result)
+            self._set_pasted(text)
+            self.paste_pair = (result, target, source)
+        else:
+            self._set_pasted("")
+            self.paste_pair = None
+        self.paste_from.set(target)
+        self.paste_cb.set(source)
+        self.paste_target_changed()
+        self.paste_var.set("Languages swapped. Press Ctrl+Enter to translate.")
+
+    def _paste_busy(self, busy):
+        self.paste_btn.config(text="Stop" if busy else "Translate")
+        self.swap_btn.config(state="disabled" if busy else "normal")
+        for combo in (self.paste_from, self.paste_cb):
+            combo.config(state="disabled" if busy else "readonly")
+
+    def paste_target_changed(self):
+        self.cfg["paste_target"] = next((k for n, k in TARGETS if n == self.paste_cb.get()), "en")
+        save_settings(self.cfg)
+
+    def _set_pasted(self, text):
+        t = self.paste_out
+        t.config(state="normal")
+        t.delete("1.0", "end")
+        t.insert("1.0", text)
+        t.config(state="disabled")
+
+    def translate_pasted(self):
+        """Translates what's in the box. Clicking again while it's going stops it."""
+        job = getattr(self, "paste_job", None)
+        if job is not None:
+            job.cancelled = True
+            self.paste_job = None
+            self._paste_busy(False)
+            self.paste_var.set("Stopped.")
+            return
+        text = self.paste_in.get("1.0", "end").strip()
+        if not text:
+            self.paste_var.set("Paste or type some text first.")
+            return
+        cut = len(text) > PASTE_LIMIT
+        text = text[:PASTE_LIMIT]
+        target = next((k for n, k in TARGETS if n == self.paste_cb.get()), "en")
+        job = ScreenJob(None, (0, 0))
+        self.paste_job = job
+        self._paste_busy(True)
+        source = dict(TARGETS).get(self.paste_from.get())
+        self.paste_pair = None
+        job.pair = None if cut else (text, self.paste_from.get(), self.paste_cb.get())
+        self._set_pasted("")
+        self.paste_var.set("Translating...")
+
+        def work():
+            try:
+                eng, model = translate_pasted(
+                    text, self.cfg, target, job, lambda so_far: self.q.put(("paste_text", job, so_far)),
+                    status=lambda m: self.q.put(("paste_status", job, m)), source=source)
+                note = f"Translated by {LLM_MODELS.get(model, {}).get('label', model)}"
+                if cut:
+                    note += f"  ·  only the first {PASTE_LIMIT:,} characters"
+                self.q.put(("paste_done", job, eng, note, None))
+            except Cancelled:
+                pass
+            except Exception as e:
+                log(traceback.format_exc())
+                self.q.put(("paste_done", job, None, None, str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def paste_message(self, kind, job, *rest):
+        if job is not getattr(self, "paste_job", None):
+            return  # stopped or cleared meanwhile
+        if kind == "paste_text":
+            self._set_pasted(rest[0])
+        elif kind == "paste_status":
+            self.paste_var.set(rest[0])
+        else:
+            text, note, err = rest
+            self.paste_job = None
+            self._paste_busy(False)
+            if err:
+                self.paste_var.set(f"Couldn't translate: {err}")
+            else:
+                self.paste_pair = job.pair
+                self._set_pasted(text)
+                self.paste_var.set(note)
+
+    def clear_pasted(self):
+        if getattr(self, "paste_job", None) is not None:
+            self.paste_job.cancelled = True
+            self.paste_job = None
+            self._paste_busy(False)
+        self.paste_pair = None
+        self.paste_in.delete("1.0", "end")
+        self._set_pasted("")
+        self.paste_var.set("Ctrl+Enter  ·  Translate text")
+        self.paste_in.focus_set()
+
+    def copy_pasted(self):
+        text = self.paste_out.get("1.0", "end").strip()
+        if text:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.paste_var.set("Copied the translation.")
 
     # ---- the drag-a-box key ----
     def pick_box_key(self):
@@ -7643,11 +7943,16 @@ class App:
         self.key_btn.config(text=HOTKEY_LABEL)
 
     def ready_status(self):
-        if not self.asr:
-            return
-        dev = "GPU" if self.asr.device == "cuda" else "CPU"
-        state = "Listening" if self.listener else "Ready"
-        self.set_status(f"{state} · {self.asr.name} ({dev})", "#2fb35a" if self.listener else "#4a90d9")
+        if self.asr:
+            dev = "GPU" if self.asr.device == "cuda" else "CPU"
+            self.model_var.set(f"{self.asr.name} · {dev}")
+        if self.listener:
+            self.set_status("Listening", UI["live"])
+            self.hear_var.set("Waiting for speech…")
+        else:
+            self.set_status("Stopped", UI["faint"])
+            self.hear_var.set("Start captions to listen to your audio.")
+            self.overlay.stopped()
 
     # ---- main loop ----
     def poll(self):
@@ -7657,7 +7962,7 @@ class App:
                 kind = msg[0]
                 if kind == "update":
                     self.update_checked(msg[1])
-                elif kind == "status":
+                elif kind == "status" and self.want_listen:
                     self.set_status(msg[1], "#d9a400")
                     self.overlay.status(msg[1])
                 elif kind == "loaded":
@@ -7668,14 +7973,19 @@ class App:
                         continue
                     self.asr = msg[1]
                     log(f"Speech model ready: {self.asr.name} on {self.asr.device}")
-                    self.overlay.status("Starting..." if self.want_listen else "Ready")
                     if self.want_listen:
+                        self.overlay.status("Starting...")
                         self.start_listening()
                     self.ready_status()
                 elif kind == "load_error":
                     self.loading = False
-                    self.set_status("Speech model failed (see livesubs.log)", "#d9534f")
-                    self.overlay.status(f"Error: {msg[1]}", "#ff7b7b")
+                    self._sync_listen_buttons()
+                    self.model_var.set("See livesubs.log")
+                    self.set_status("Speech model failed", "#f18e82")
+                    if self.want_listen:
+                        self.overlay.status(f"Error: {msg[1]}", "#ff7b7b")
+                    else:
+                        self.overlay.stopped()
                 elif kind == "tr_ready":
                     self.tr_loading = False
                     model, err = msg[1], msg[2]
@@ -7685,24 +7995,25 @@ class App:
                         self.set_tr_status(err, "#d9534f")
                     else:
                         engine = "GPU" + (" · Vulkan" if HOST.backend == "vulkan" else "")
-                        self.set_tr_status(f"Translator ready · {LLM_MODELS[model]['label']} ({engine})", "#2fb35a")
+                        self.set_tr_status(f"Translator ready · {LLM_MODELS[model]['label']} ({engine})", UI["live"])
                 elif kind == "tr_status":
                     self.set_tr_status(msg[1], "#d9a400")
-                elif kind == "listening":
+                elif kind == "listening" and self.listener:
                     self.ready_status()
                     self.overlay.status("Listening...")
-                elif kind == "partial":
+                elif kind == "partial" and self.listener:
                     self.overlay.partial(msg[1], msg[2], msg[3])
                     self.hear_var.set(f"Hearing: {LANG_NAME.get(msg[2], msg[2])}")
                 elif kind in ("final", "refined"):
                     _lid, _orig, _lang, _needs, _spk, _pending = msg[1:7]
-                    if kind == "final":
+                    if self.listener and kind == "final":
                         self.overlay.final(_lid, _orig, _lang, _needs, _spk)
-                    else:
+                    elif self.listener:
                         self.overlay.refined(_lid, _orig, _lang, _needs, _spk)
                     if not _pending:  # log once the text is settled (after the second listen, if any)
                         self.history.line(_lid, _orig, _lang, _needs, _spk, msg[7] if len(msg) > 7 else None)
-                    self.hear_var.set(f"Hearing: {LANG_NAME.get(_lang, _lang)}")
+                    if self.listener:
+                        self.hear_var.set(f"Hearing: {LANG_NAME.get(_lang, _lang)}")
                 elif kind == "retract":
                     self.overlay.retract(msg[1])
                 elif kind == "translated":
@@ -7731,13 +8042,23 @@ class App:
                         self.lens.set_hint(text)
                 elif kind == "screen_result":
                     self.show_screen_result(*msg[1:])
-                elif kind == "error":
-                    self.set_status(f"Audio error: {msg[1]}", "#d9534f")
+                elif kind in ("paste_text", "paste_status", "paste_done"):
+                    self.paste_message(*msg)
+                elif kind == "error" and self.listener:
+                    self.audio_error = f"Audio error: {msg[1]}"
+                    self.set_status(self.audio_error, "#f18e82")
                     self.overlay.status(f"Error: {msg[1]}", "#ff7b7b")
                 elif kind == "stopped":
                     if msg[1] is self.listener:
                         self.listener = None
-                        self.start_btn.config(text="Start subtitles")
+                        self.want_listen = False
+                        self._sync_listen_buttons()
+                        if self.audio_error:
+                            self.hear_var.set(self.audio_error)
+                            self.set_status("Stopped", "#f18e82")
+                            self.overlay.stopped()
+                        else:
+                            self.ready_status()
         except queue.Empty:
             pass
         self.overlay.tick(self.listener is not None)

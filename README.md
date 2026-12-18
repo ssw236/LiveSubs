@@ -5,7 +5,7 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 
 ![The caption box showing a Mandarin line and its English translation, one colour per speaker](images/captions.png)
 
-*A call in mixed Mandarin and English: each voice has its own colour, with the translation under what was said.*
+*Sample conversation in Mandarin. Numbered badges identify each speaker, with the English translation below each line.*
 
 ## What it does
 
@@ -21,6 +21,7 @@ Everything runs on your own PC. Nothing you hear is sent to an online service.
 - **Pick what it listens to.** Every app, every app except some (like Spotify), or only the ones you choose
   (like Discord).
 - **Translate text on screen.** Drag a box around any text and the translation is painted over it.
+- **Translate pasted text.** Paste or type text on the **Translate** page and read it in your language.
 - **History.** A searchable log of every line.
 
 ## What you need
@@ -53,10 +54,12 @@ LiveSubs folder.
 
 ## Using it
 
-![The LiveSubs window, on its Home page](images/control-panel.png)
+![LiveSubs Home with live caption controls](images/control-panel.png)
 
-The pages down the left side hold everything: **Home** for this call and the tools, then **Captions**,
-**Sound**, **AI** and **Settings**. **Start subtitles** is at the bottom left.
+On **Home**, start or stop captions, hide or show the overlay, and choose the caption languages.
+**Choose apps** lets you listen to just the apps you select. To leave specific apps out instead,
+pick **All apps except...** under **Listen to**. **Call setup** has the output device, topic and custom words.
+You can open **Chat history** from Home or the sidebar.
 
 Subtitles start when LiveSubs opens. Drag the caption box to move it, scroll on it to change the text size,
 and right-click it for more. It shows the newest line long enough to read, then goes away until someone
@@ -73,14 +76,25 @@ speaks again. To keep earlier lines on screen, raise **Lines on screen** on the 
 A translated box appears right where the text was. Click it or press `Esc` to close it, and right-click it
 to copy the translation.
 
-Settings worth knowing:
+### Translate text
+
+![Chinese text and its English translation side by side](images/translate.png)
+
+Open **Translate**, paste or type your text,
+choose the language on the right and click **Translate** (or press `Ctrl+Enter`). Use **⇄** to reverse
+the languages and swap the completed translation with the original. For a precise swap, choose the
+original language on the left instead of **Auto-detect**. The translation appears
+on the right as it's written, and **Copy** puts it on your clipboard. It uses the same translator as the
+captions, on your own PC.
+
+### Caption settings
 
 - **Spoken language:** *Auto-detect* works out which languages it's hearing. If you know them, pick them,
   like *Chinese (Mandarin) + English*.
 - **Topic:** say what you're listening to, like *"Weekly call with friends, Mandarin and English"*.
 - **Custom words:** names and words that come up, like *Mei* or *Da'an Park*, so they're heard right. You can
   add what each one means or who it is, and the translator uses that too.
-- **Background:** fades the box behind the text. Set it to 0 for text with no box.
+- **Background opacity** starts at 55%. Lower it to see more through the box or set it to 0% for text alone. The letters stay fully opaque.
 - **Save each line's sound and text** (Settings page): off unless you turn it on. It keeps each line's sound
   in the `training` folder so the AI can be taught your calls later. It records other people's voices, so
   only use it with their OK.
@@ -92,7 +106,7 @@ top of it.
 
 ![The history window listing each line with its speaker, language and translation](images/history.png)
 
-**History and chat log** on the **Home** page shows every line and translated box. Search it, or
+**Chat history** on the **Home** page shows every line and translated box. Search it, or
 **Export** it to a text file. The last 2 sessions are kept.
 
 ## Your files
