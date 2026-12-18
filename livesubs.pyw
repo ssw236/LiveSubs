@@ -3940,8 +3940,8 @@ class Overlay:
         w.configure(bg=self.text_bg)
         self.body = tk.Frame(w, bg=self.text_bg)
         self.dpi = max(1, w.winfo_fpixels("1i") / 96)
-        self.inset = round(20 * self.dpi)
-        self.body.pack(fill="both", padx=self.inset, pady=round(12 * self.dpi))
+        self.inset = round(11 * self.dpi)
+        self.body.pack(fill="both", padx=self.inset, pady=round(5 * self.dpi))
         self.shown = None  # are the layers on screen right now
 
         self.faded = self.user_hidden = False
@@ -4029,7 +4029,7 @@ class Overlay:
         """Box hugs the text (up to the max width) and stays anchored at its bottom-centre point."""
         self.win.update_idletasks()
         h = self.win.winfo_reqheight()
-        w = min(self.w, max(120, self.win.winfo_reqwidth()))
+        w = min(self.w, max(round(64 * self.dpi), self.win.winfo_reqwidth()))
         geometry = f"{w}x{h}+{self.cx - w // 2}+{self.bottom - h}"
         self.win.geometry(geometry)
         self.back.geometry(geometry)
@@ -4037,10 +4037,7 @@ class Overlay:
             from PIL import ImageTk
 
             # Only the plate fades. The text and speaker badges stay at full opacity.
-            image = rounded_image(w, h, round(18 * self.dpi), BG, "#626d96", max(1, round(self.dpi)),
-                                  ("#111a35", "#201b3a"))
-            # Windows colour keys are binary. Drop faint antialiasing pixels outside the rim.
-            image.putalpha(image.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
+            image = rounded_image(w, h, 0, BG, gradient=("#111a35", "#201b3a"))
             self.plate.image = ImageTk.PhotoImage(image)
             self.plate.configure(image=self.plate.image)
             self.plate_size = (w, h)
@@ -4059,11 +4056,11 @@ class Overlay:
             from PIL import ImageTk
 
             speaker, colour = marker
-            side = round(self.dpi * min(42, max(24, self.cfg["font"] * 1.35)))
-            pad = round(12 * self.dpi)
+            side = round(self.dpi * min(27, max(16, self.cfg["font"] * .9)))
+            pad = round(7 * self.dpi)
             badge = ImageTk.PhotoImage(rounded_image(side, side, side // 3, colour))
             tag = self.tk.Label(row, text=str(speaker + 1), image=badge, compound="center", bd=0,
-                                font=("Calibri", max(10, round(side / self.dpi * .48)), "bold"),
+                                font=("Calibri", max(9, round(side / self.dpi * .5)), "bold"),
                                 fg=BG, bg=self.text_bg, padx=0, pady=0)
             tag.image = badge
             tag.pack(side="left", anchor="n", padx=(0, pad), pady=(2, 0))
@@ -4087,8 +4084,8 @@ class Overlay:
         """state: 'old' (dimmed), 'new' (latest finished line) or 'live' (being spoken)."""
         orig, lang, needs = ln["orig"], ln["lang"], ln.get("needs", True)
         eng, final_eng = ln.get("eng"), ln.get("done", False)
-        scale = 0.82 if state == "old" else 1.0
-        gap = 0 if first else round(self.dpi * max(9, self.cfg["font"] * 0.55))
+        scale = 0.75 if state == "old" else 1.0
+        gap = 0 if first else round(self.dpi * max(3, self.cfg["font"] * .2))
         show = self.cfg["show"]
 
         # colours: each voice gets its own colour once 2+ voices have been heard
@@ -4111,8 +4108,9 @@ class Overlay:
             lines = ([(eng, self._font(to, True, scale), eng_col)] if eng else
                      [(orig, self._font(lang, False, scale), sub)])
         else:
-            lines = [(orig, self._font(lang, False, scale), sub),
-                     (eng or "…", self._font(to, True, scale), eng_col if eng else "#adb7da")]
+            lines = [(orig, self._font(lang, False, scale), sub)]
+            if eng:
+                lines.append((eng, self._font(to, True, scale), eng_col))
         self._caption_row(lines, gap, marker)
 
     def _script_of(self, text):
@@ -4155,12 +4153,12 @@ class Overlay:
             wdg.destroy()
         if self.status_text:
             text, color = self.status_text
-            self._caption_row([(text, self._font("en", True), color)])
+            self._caption_row([(text, self._font("en", False), color)])
         else:
-            # The line being spoken comes on top of the finished lines: when someone carries on their
-            # sentence after a pause, the part before it stays up (dimmed) until the new part is finished.
+            # The current utterance takes one of the visible slots, including while still live.
             keep = max(1, int(self.cfg.get("history", 3)))
-            shown = self._current()[-keep:]
+            finished = keep - int(self.live is not None)
+            shown = self._current()[-finished:] if finished else []
             for i, ln in enumerate(shown):
                 state = "new" if (i == len(shown) - 1 and not self.live) else "old"
                 self._draw_line(ln, state, i == 0)
